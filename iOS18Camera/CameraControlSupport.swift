@@ -31,23 +31,24 @@ extension CameraManager: AVCaptureSessionControlsDelegate {
 
         var controls: [AVCaptureControl] = []
 
-        // 1. Zoom (system)
-        let zoom = AVCaptureSystemZoomSlider(device: device)
+        // 1. Zoom (system) — action handler receives the new zoom factor.
+        let zoom = AVCaptureSystemZoomSlider(device: device) { [weak self] factor in
+            DispatchQueue.main.async { self?.zoomFactor = factor }
+        }
         controls.append(zoom)
 
-        // 2. Exposure (system)
-        let exposure = AVCaptureSystemExposureBiasSlider(device: device)
+        // 2. Exposure (system) — action handler receives the new bias.
+        let exposure = AVCaptureSystemExposureBiasSlider(device: device) { [weak self] bias in
+            DispatchQueue.main.async { self?.exposureBias = bias }
+        }
         controls.append(exposure)
 
         // 3. Styles (custom index picker — the 15 gen-2 style names)
         let styleNames = StyleGen2.allCases.map { $0.rawValue }
         let styles = AVCaptureIndexPicker("Styles", symbolName: "paintpalette",
                                           localizedIndexTitles: styleNames)
-        styles.valueChangedHandler = { [weak self] control in
-            guard let self = self,
-                  let picker = control as? AVCaptureIndexPicker else { return }
-            let index = picker.selectedIndex
-            guard styleNames.indices.contains(index) else { return }
+        styles.setActionQueue(sessionQueue) { [weak self] index in
+            guard let self = self, styleNames.indices.contains(index) else { return }
             DispatchQueue.main.async {
                 self.styleMode = .palette
                 self.gen2Style = StyleGen2.allCases[index]
@@ -57,19 +58,15 @@ extension CameraManager: AVCaptureSessionControlsDelegate {
 
         // 4. Palette (custom slider 0...100)
         let palette = AVCaptureSlider("Palette", symbolName: "slider.horizontal.3", in: 0...100)
-        palette.valueChangedHandler = { [weak self] control in
-            guard let self = self,
-                  let slider = control as? AVCaptureSlider else { return }
-            DispatchQueue.main.async { self.gen2Palette = Double(slider.value) }
+        palette.setActionQueue(sessionQueue) { [weak self] value in
+            DispatchQueue.main.async { self?.gen2Palette = Double(value) }
         }
         controls.append(palette)
 
         // 5. Depth (custom stepped slider — Portrait only)
         let depth = AVCaptureSlider("Depth", symbolName: "f.cursive", in: 1.4...16, step: 0.2)
-        depth.valueChangedHandler = { [weak self] control in
-            guard let self = self,
-                  let slider = control as? AVCaptureSlider else { return }
-            DispatchQueue.main.async { self.portraitDepth = Double(slider.value) }
+        depth.setActionQueue(sessionQueue) { [weak self] value in
+            DispatchQueue.main.async { self?.portraitDepth = Double(value) }
         }
         depth.isEnabled = (mode == .portrait)
         controls.append(depth)

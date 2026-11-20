@@ -108,10 +108,10 @@ final class PreviewUIView: UIView {
         // Secondary = Volume Up only — swallowed with an empty handler so
         // the volume does not change while the camera is open.
         let interaction = AVCaptureEventInteraction(
-            primaryAction: { [weak self] event in
+            primary: { [weak self] event in
                 self?.handlePrimary(event)
             },
-            secondaryAction: { _ in
+            secondary: { _ in
                 // Intentionally empty: Volume Up must not change volume here.
             })
         addInteraction(interaction)

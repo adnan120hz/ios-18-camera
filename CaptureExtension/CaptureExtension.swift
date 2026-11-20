@@ -51,9 +51,15 @@ struct CaptureView: View {
                     Spacer()
                     // Open the full app (explicit user tap only)
                     Button {
-                        session.openApplication(
-                            for: NSUserActivity(activityType: NSUserActivityTypeLockedCameraCapture)
-                        )
+                        Task {
+                            do {
+                                try await session.openApplication(
+                                    for: NSUserActivity(activityType: NSUserActivityTypeLockedCameraCapture)
+                                )
+                            } catch {
+                                // Opening failed (e.g. device still locked) — ignore.
+                            }
+                        }
                     } label: {
                         Image(systemName: "arrow.up.forward.app")
                             .font(.system(size: 22))

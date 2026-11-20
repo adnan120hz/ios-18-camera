@@ -53,7 +53,7 @@ struct CaptureView: View {
                     Button {
                         session.openApplication(
                             for: NSUserActivity(activityType: NSUserActivityTypeLockedCameraCapture)
-                        ) { _ in }
+                        )
                     } label: {
                         Image(systemName: "arrow.up.forward.app")
                             .font(.system(size: 22))

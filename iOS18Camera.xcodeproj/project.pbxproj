@@ -23,6 +23,9 @@
 		D000000000000014 = {isa = PBXBuildFile; fileRef = C000000000000008; };
 		D000000000000021 = {isa = PBXBuildFile; fileRef = C00000000000000B; };
 		D000000000000022 = {isa = PBXBuildFile; fileRef = C000000000000008; };
+		D000000000000015 = {isa = PBXBuildFile; fileRef = C000000000000005; };
+		D000000000000016 = {isa = PBXBuildFile; fileRef = C000000000000010; };
+		D000000000000017 = {isa = PBXBuildFile; fileRef = C000000000000010; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -48,6 +51,7 @@
 		C00000000000000B = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WidgetExtension.swift; sourceTree = "<group>"; };
 		C00000000000000C = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		C00000000000000D = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = iOS18Camera.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		C000000000000010 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraControlSupport.swift; sourceTree = "<group>"; };
 		C00000000000000E = {isa = PBXFileReference; explicitFileType = wrapper.app-extension; includeInIndex = 0; path = CaptureExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		C00000000000000F = {isa = PBXFileReference; explicitFileType = wrapper.app-extension; includeInIndex = 0; path = WidgetExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
@@ -60,7 +64,7 @@
 
 /* Begin PBXGroup section */
 		A1B2C3D4E5F60002 = {isa = PBXGroup; children = (A1B2C3D4E5F60003, A1B2C3D4E5F60004, A1B2C3D4E5F60005, A1B2C3D4E5F60006, A1B2C3D4E5F60007, ); sourceTree = "<group>"; };
-		A1B2C3D4E5F60003 = {isa = PBXGroup; children = (C000000000000001, C000000000000002, C000000000000003, C000000000000004, C000000000000005, C000000000000006, C000000000000007, ); name = iOS18Camera; path = iOS18Camera; sourceTree = "<group>"; };
+		A1B2C3D4E5F60003 = {isa = PBXGroup; children = (C000000000000001, C000000000000002, C000000000000003, C000000000000004, C000000000000005, C000000000000006, C000000000000007, C000000000000010, ); name = iOS18Camera; path = iOS18Camera; sourceTree = "<group>"; };
 		A1B2C3D4E5F60004 = {isa = PBXGroup; children = (C000000000000008, ); name = Shared; path = Shared; sourceTree = "<group>"; };
 		A1B2C3D4E5F60005 = {isa = PBXGroup; children = (C000000000000009, C00000000000000A, ); name = CaptureExtension; path = CaptureExtension; sourceTree = "<group>"; };
 		A1B2C3D4E5F60006 = {isa = PBXGroup; children = (C00000000000000B, C00000000000000C, ); name = WidgetExtension; path = WidgetExtension; sourceTree = "<group>"; };
@@ -78,8 +82,8 @@
 /* End PBXProject section */
 
 /* Begin PBXSourcesBuildPhase section */
-		E000000000000001 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (D000000000000001, D000000000000002, D000000000000003, D000000000000004, D000000000000005, D000000000000006, D000000000000007, ); runOnlyForDeploymentPostprocessing = 0; };
-		E000000000000011 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (D000000000000011, D000000000000012, D000000000000013, D000000000000014, ); runOnlyForDeploymentPostprocessing = 0; };
+		E000000000000001 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (D000000000000001, D000000000000002, D000000000000003, D000000000000004, D000000000000005, D000000000000006, D000000000000007, D000000000000017, ); runOnlyForDeploymentPostprocessing = 0; };
+		E000000000000011 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (D000000000000011, D000000000000012, D000000000000013, D000000000000014, D000000000000015, D000000000000016, ); runOnlyForDeploymentPostprocessing = 0; };
 		E000000000000021 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (D000000000000021, D000000000000022, ); runOnlyForDeploymentPostprocessing = 0; };
 /* End PBXSourcesBuildPhase section */
 

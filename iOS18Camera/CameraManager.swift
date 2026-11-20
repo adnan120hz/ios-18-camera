@@ -494,13 +494,15 @@ final class CameraManager: NSObject, ObservableObject {
     private func capturePhotoNow() {
         sessionQueue.async { [weak self] in
             guard let self = self else { return }
-            let settings = AVCapturePhotoSettings()
+            let settings: AVCapturePhotoSettings
+            if self.rawEnabled, let rawType = self.photoOutput.availableRawPhotoPixelFormatTypes.first {
+                settings = AVCapturePhotoSettings(rawPixelFormatType: rawType)
+            } else {
+                settings = AVCapturePhotoSettings()
+            }
             settings.flashMode = self.avFlashMode()
             if self.livePhotoEnabled, self.mode == .photo {
                 settings.livePhotoMovieFileURL = self.tempLivePhotoURL()
-            }
-            if self.rawEnabled, self.photoOutput.availableRawPhotoPixelFormatTypes.count > 0 {
-                settings.rawPhotoPixelFormatType = self.photoOutput.availableRawPhotoPixelFormatTypes[0]
             }
             if self.mode == .portrait, self.photoOutput.isDepthDataDeliverySupported {
                 settings.isDepthDataDeliveryEnabled = true

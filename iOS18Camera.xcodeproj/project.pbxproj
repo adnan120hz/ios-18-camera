@@ -60,10 +60,10 @@
 
 /* Begin PBXGroup section */
 		A1B2C3D4E5F60002 = {isa = PBXGroup; children = (A1B2C3D4E5F60003, A1B2C3D4E5F60004, A1B2C3D4E5F60005, A1B2C3D4E5F60006, A1B2C3D4E5F60007, ); sourceTree = "<group>"; };
-		A1B2C3D4E5F60003 = {isa = PBXGroup; children = (C000000000000001, C000000000000002, C000000000000003, C000000000000004, C000000000000005, C000000000000006, C000000000000007, ); name = iOS18Camera; sourceTree = "<group>"; };
-		A1B2C3D4E5F60004 = {isa = PBXGroup; children = (C000000000000008, ); name = Shared; sourceTree = "<group>"; };
-		A1B2C3D4E5F60005 = {isa = PBXGroup; children = (C000000000000009, C00000000000000A, ); name = CaptureExtension; sourceTree = "<group>"; };
-		A1B2C3D4E5F60006 = {isa = PBXGroup; children = (C00000000000000B, C00000000000000C, ); name = WidgetExtension; sourceTree = "<group>"; };
+		A1B2C3D4E5F60003 = {isa = PBXGroup; children = (C000000000000001, C000000000000002, C000000000000003, C000000000000004, C000000000000005, C000000000000006, C000000000000007, ); name = iOS18Camera; path = iOS18Camera; sourceTree = "<group>"; };
+		A1B2C3D4E5F60004 = {isa = PBXGroup; children = (C000000000000008, ); name = Shared; path = Shared; sourceTree = "<group>"; };
+		A1B2C3D4E5F60005 = {isa = PBXGroup; children = (C000000000000009, C00000000000000A, ); name = CaptureExtension; path = CaptureExtension; sourceTree = "<group>"; };
+		A1B2C3D4E5F60006 = {isa = PBXGroup; children = (C00000000000000B, C00000000000000C, ); name = WidgetExtension; path = WidgetExtension; sourceTree = "<group>"; };
 		A1B2C3D4E5F60007 = {isa = PBXGroup; children = (C00000000000000D, C00000000000000E, C00000000000000F, ); name = Products; sourceTree = "<group>"; };
 /* End PBXGroup section */
 

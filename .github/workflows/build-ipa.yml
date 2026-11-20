@@ -15,7 +15,7 @@ jobs:
       - name: Select Xcode 16 (no Liquid Glass)
         run: |
           ls /Applications | grep -E '^Xcode_16' || true
-          XCODE=$(ls -d /Applications/Xcode_16*.app 2>/dev/null | sort | tail -1)
+          XCODE=$(ls -d /Applications/Xcode_16.[0-9]*.app 2>/dev/null | sort | tail -1)
           if [ -z "$XCODE" ]; then
             echo "No Xcode 16 found on this runner"
             exit 1
@@ -28,7 +28,7 @@ jobs:
         run: |
           xcodebuild archive \
             -project iOS18Camera.xcodeproj \
-            -target iOS18Camera \
+            -scheme iOS18Camera \
             -sdk iphoneos \
             -configuration Release \
             -archivePath build/iOS18Camera.xcarchive \

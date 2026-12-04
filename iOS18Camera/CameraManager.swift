@@ -6,17 +6,22 @@ import UIKit
 // MARK: - Modes & settings
 
 enum CameraMode: String, CaseIterable {
-    case photo = "PHOTO"
-    case video = "VIDEO"
-    case portrait = "PORTRAIT"
+    // Order = the mode row order in real iOS 18 (left to right).
+    case timelapse = "TIME-LAPSE"
     case slomo = "SLO-MO"
+    case video = "VIDEO"
+    case photo = "PHOTO"
+    case portrait = "PORTRAIT"
+    case pano = "PANO"
 
     var displayName: String {
         switch self {
+        case .timelapse: return "Time-Lapse"
         case .photo: return "Photo"
         case .video: return "Video"
         case .portrait: return "Portrait"
         case .slomo: return "Slo-Mo"
+        case .pano: return "Pano"
         }
     }
 }
@@ -405,7 +410,7 @@ final class CameraManager: NSObject, ObservableObject {
             guard let self = self else { return }
             self.session.beginConfiguration()
             switch newMode {
-            case .photo, .portrait:
+            case .photo, .portrait, .pano:
                 self.session.sessionPreset = .photo
             case .video:
                 self.session.sessionPreset = self.videoResolution == "4K" ? .hd4K3840x2160 : .hd1920x1080
@@ -413,6 +418,10 @@ final class CameraManager: NSObject, ObservableObject {
             case .slomo:
                 self.session.sessionPreset = .hd1920x1080
                 self.applySloMoFormat()
+            case .timelapse:
+                // Approximation: records normal video (real Time-Lapse
+                // captures frames at intervals). Labelled in About.
+                self.session.sessionPreset = .hd1920x1080
             }
             self.session.commitConfiguration()
         }

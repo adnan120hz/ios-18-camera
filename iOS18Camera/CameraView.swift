@@ -871,8 +871,8 @@ private struct ZoomDialContent: View {
 
             // Preset numbers (rotated to follow the arc).
             ForEach(presets, id: \.self) { preset in
-                ZoomPresetButton(preset: preset, radius: radius, cx: cx, cy: cy,
-                                 angle: angle(for: preset), manager: manager)
+                ZoomPresetButton(manager: manager, preset: preset, radius: radius, cx: cx, cy: cy,
+                                 angle: angle(for: preset))
             }
 
             // Current-zoom pointer: yellow triangle + label (tap label to close).

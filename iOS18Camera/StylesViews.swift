@@ -1,11 +1,13 @@
 import SwiftUI
 
-// MARK: - Styles UI (Classic gen-1 + Palette gen-2)
+// MARK: - Styles panel (compact, iOS-18 style)
 //
-// Both generations are standalone features in this app — the user picks
-// which one to use; the iPhone model does not gate anything.
+// Shown inside the controls panel (above the 5 control buttons) when the
+// filters button is tapped. Both generations are standalone features —
+// the user picks which one to use; the iPhone model does not gate anything.
+// The engine (StylesEngine.swift) is untouched; this is only the UI.
 
-struct StylesPickerView: View {
+struct StylesPanelView: View {
     @ObservedObject var manager: CameraManager
 
     var body: some View {
@@ -24,6 +26,7 @@ struct StylesPickerView: View {
                 PaletteStylesView(manager: manager)
             }
         }
+        .padding(.top, 4)
     }
 }
 
@@ -33,24 +36,27 @@ struct ClassicStylesView: View {
     @ObservedObject var manager: CameraManager
 
     var body: some View {
-        VStack(spacing: 12) {
-            // 5 style dots
-            HStack(spacing: 22) {
-                ForEach(StyleGen1.allCases, id: \.self) { style in
-                    Button {
-                        manager.gen1Style = style
-                    } label: {
-                        VStack(spacing: 4) {
-                            Circle()
-                                .fill(styleDotColor(style))
-                                .frame(width: 30, height: 30)
-                                .overlay(Circle().stroke(Color.white, lineWidth: manager.gen1Style == style ? 2 : 0))
-                            Text(style.rawValue)
-                                .font(.system(size: 10))
-                                .foregroundColor(manager.gen1Style == style ? .yellow : .white)
+        VStack(spacing: 10) {
+            // 5 style dots (horizontal scroll, name under each)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 20) {
+                    ForEach(StyleGen1.allCases, id: \.self) { style in
+                        Button {
+                            manager.gen1Style = style
+                        } label: {
+                            VStack(spacing: 4) {
+                                Circle()
+                                    .fill(styleDotColor(style))
+                                    .frame(width: 28, height: 28)
+                                    .overlay(Circle().stroke(Color.white, lineWidth: manager.gen1Style == style ? 2 : 0))
+                                Text(style.rawValue)
+                                    .font(.system(size: 10))
+                                    .foregroundColor(manager.gen1Style == style ? .yellow : .white)
+                            }
                         }
                     }
                 }
+                .padding(.horizontal, 16)
             }
             LabeledSlider(label: "TONE", value: $manager.gen1Tone, range: -100...100, step: 1)
             LabeledSlider(label: "WARMTH", value: $manager.gen1Warmth, range: -100...100, step: 1)
@@ -75,15 +81,14 @@ struct PaletteStylesView: View {
     @State private var showMoods = false
 
     var body: some View {
-        VStack(spacing: 12) {
-            // Category pills
+        VStack(spacing: 10) {
+            // Category pills + TONE / COLOR / PALETTE readout
             HStack(spacing: 10) {
                 Button("UNDERTONES") { showMoods = false }
                     .buttonStyle(CategoryPillStyle(selected: !showMoods))
                 Button("MOODS") { showMoods = true }
                     .buttonStyle(CategoryPillStyle(selected: showMoods))
                 Spacer()
-                // TONE / COLOR / PALETTE readout
                 Text("TONE \(Int(manager.gen2Tone))  COLOR \(Int(manager.gen2Color))  PALETTE \(Int(manager.gen2Palette))")
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundColor(.white)
@@ -94,24 +99,26 @@ struct PaletteStylesView: View {
             }
             .padding(.horizontal, 16)
 
-            // Style dots
-            let styles = showMoods ? StyleGen2.moods : StyleGen2.undertones
-            HStack(spacing: 16) {
-                ForEach(styles, id: \.self) { style in
-                    Button {
-                        manager.gen2Style = style
-                    } label: {
-                        VStack(spacing: 4) {
-                            Circle()
-                                .fill(gen2DotColor(style))
-                                .frame(width: 28, height: 28)
-                                .overlay(Circle().stroke(Color.white, lineWidth: manager.gen2Style == style ? 2 : 0))
-                            Text(style.rawValue)
-                                .font(.system(size: 9))
-                                .foregroundColor(manager.gen2Style == style ? .yellow : .white)
+            // Style dots (horizontal scroll, name under each)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 16) {
+                    ForEach(showMoods ? StyleGen2.moods : StyleGen2.undertones, id: \.self) { style in
+                        Button {
+                            manager.gen2Style = style
+                        } label: {
+                            VStack(spacing: 4) {
+                                Circle()
+                                    .fill(gen2DotColor(style))
+                                    .frame(width: 26, height: 26)
+                                    .overlay(Circle().stroke(Color.white, lineWidth: manager.gen2Style == style ? 2 : 0))
+                                Text(style.rawValue)
+                                    .font(.system(size: 9))
+                                    .foregroundColor(manager.gen2Style == style ? .yellow : .white)
+                            }
                         }
                     }
                 }
+                .padding(.horizontal, 16)
             }
 
             // 2D pad: X = Color, Y = Tone
@@ -119,7 +126,7 @@ struct PaletteStylesView: View {
                 tone: $manager.gen2Tone,
                 color: $manager.gen2Color
             )
-            .frame(height: 120)
+            .frame(height: 100)
             .padding(.horizontal, 16)
 
             LabeledSlider(label: "PALETTE", value: $manager.gen2Palette, range: 0...100, step: 1)

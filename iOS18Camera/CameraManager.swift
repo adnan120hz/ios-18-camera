@@ -1,5 +1,7 @@
 import AVFoundation
+import Photos
 import SwiftUI
+import UIKit
 
 // MARK: - Modes
 
@@ -81,9 +83,9 @@ struct PhotoFormatChoice: Identifiable, Hashable {
 /// preview. Phase 1.2 + Photographic Styles + the full overhaul:
 /// per-mode geometry (measured from the real Camera app), zoom pills
 /// per iPhone series, real changeable formats, tap-to-focus / AE-AF
-/// lock, Action Mode, macro, timer countdown. Photo/video capture is
-/// Phase 2 (capturePhoto / toggleRecording are wired to the outputs
-/// there); in this file they only drive the shutter flash / timer.
+/// lock, Action Mode, macro, timer countdown, and Phase 2 capture
+/// (AVCapturePhotoOutput + AVCaptureMovieFileOutput, saved to Photos
+/// with the selected Photographic Style baked into the photo).
 final class CameraManager: NSObject, ObservableObject {
     // UI state
     @Published var mode: CameraMode = .photo
@@ -504,10 +506,36 @@ final class CameraManager: NSObject, ObservableObject {
         capturePhotoNow()
     }
 
-    /// The actual capture. Phase 2 wires this to AVCapturePhotoOutput
-    /// (saves to Photos); here it only pulses the shutter flash.
+    /// The actual capture: a still photo through AVCapturePhotoOutput,
+    /// saved to Photos (with the selected Photographic Style baked
+    /// into the file, not only the preview). The shutter flash pulses
+    /// with every capture.
     func capturePhotoNow() {
         capturePulse += 1
+        guard let photoOutput else { return }
+        // Snapshot the capture context on the main thread — the photo
+        // delegate runs on an arbitrary queue and must never read
+        // @Published state.
+        captureContextLock.lock()
+        _captureContext = CaptureContext(style: styleParams, isFrontCamera: isFrontCamera, livePhoto: livePhotoOn)
+        captureContextLock.unlock()
+        var settings: AVCapturePhotoSettings
+        if selectedPhotoCodecID == "hevc" && photoOutput.availablePhotoCodecTypes.contains(.hevc) {
+            settings = AVCapturePhotoSettings(format: [AVVideoCodecKey: AVVideoCodecType.hevc])
+        } else {
+            settings = AVCapturePhotoSettings(format: [AVVideoCodecKey: AVVideoCodecType.jpeg])
+        }
+        captureContextLock.lock()
+        if livePhotoOn {
+            let url = FileManager.default.temporaryDirectory
+                .appendingPathComponent("live-\(UUID().uuidString).mov")
+            settings.livePhotoMovieFileURL = url
+            livePhotoMovieURL = url
+        } else {
+            livePhotoMovieURL = nil
+        }
+        captureContextLock.unlock()
+        photoOutput.capturePhoto(with: settings, delegate: self)
     }
 
     /// Incremented on every capture so the view can play the shutter
@@ -573,11 +601,35 @@ final class CameraManager: NSObject, ObservableObject {
         if !enabled { macroActive = false }
     }
 
-    // Capture session (live preview; photo/video capture is Phase 2)
+    // Capture session (live preview + photo/video capture)
     let session = AVCaptureSession()
     private var videoInput: AVCaptureDeviceInput?
+    private var audioInput: AVCaptureDeviceInput?
     private var recordingTimer: Timer?
     private let sessionQueue = DispatchQueue(label: "com.adnan120hz.camera.session")
+
+    /// Photo output for still capture and movie output for video
+    /// recording. Both live in the same session as the filtered
+    /// preview.
+    private(set) var photoOutput: AVCapturePhotoOutput?
+    private(set) var movieFileOutput: AVCaptureMovieFileOutput?
+
+    /// Last photo/video thumbnail (bottom-left), fetched from Photos.
+    @Published var lastPhotoThumbnail: UIImage?
+
+    /// The capture context snapshotted on the main thread at shutter
+    /// time (style params + camera side + Live Photo) — the photo
+    /// delegate runs on an arbitrary queue and must never read
+    /// @Published state.
+    private struct CaptureContext {
+        var style: StyleFilterParams
+        var isFrontCamera: Bool
+        var livePhoto: Bool
+    }
+    private let captureContextLock = NSLock()
+    private var _captureContext = CaptureContext(style: .identity, isFrontCamera: false, livePhoto: false)
+    private var livePhotoMovieURL: URL?
+    private var photoAuthorizationRequested = false
 
     /// Video data output feeding the filtered live preview
     /// (AVCaptureVideoPreviewLayer cannot take a CIFilter, so the
@@ -617,7 +669,10 @@ final class CameraManager: NSObject, ObservableObject {
 
     /// Request camera access (if needed) and start the preview session.
     /// If access is denied the preview stays black — the UI still works.
+    /// Also asks for Photos add-only access once, so captures can be
+    /// saved to the library.
     func start() {
+        requestPhotoAuthorizationIfNeeded()
         switch AVCaptureDevice.authorizationStatus(for: .video) {
         case .authorized:
             startSession()
@@ -672,20 +727,53 @@ final class CameraManager: NSObject, ObservableObject {
                     }
                 }
             }
+            // Photo output (still capture) + movie output (video
+            // recording). Both coexist with the filtered preview.
+            if self.photoOutput == nil {
+                let output = AVCapturePhotoOutput()
+                output.isHighResolutionCaptureEnabled = true
+                if self.session.canAddOutput(output) {
+                    self.session.addOutput(output)
+                    self.photoOutput = output
+                }
+            }
+            if self.movieFileOutput == nil {
+                let output = AVCaptureMovieFileOutput()
+                if self.session.canAddOutput(output) {
+                    self.session.addOutput(output)
+                    self.movieFileOutput = output
+                }
+            }
+            // Audio input (video sound). If the mic is denied the
+            // input simply isn't added and videos record silently.
+            if self.audioInput == nil,
+               let audioDevice = AVCaptureDevice.default(for: .audio),
+               let audioInput = try? AVCaptureDeviceInput(device: audioDevice),
+               self.session.canAddInput(audioInput) {
+                self.session.addInput(audioInput)
+                self.audioInput = audioInput
+            }
             self.session.commitConfiguration()
             self.session.startRunning()
             // The session is up: apply the mode's real format and the
-            // zoom pills for this device.
-            self.applyModeFormat()
+            // zoom pills for this device. (On the main thread — the
+            // format snapshot reads @Published state, which the
+            // session queue must never touch.)
             DispatchQueue.main.async {
                 self.backZoomPillsCache = self.computeBackZoomPills()
                 self.recomputeZoomPills()
                 self.updateActionModeSupport()
+                self.applyModeFormat()
+                self.refreshLastPhotoThumbnail()
             }
         }
     }
 
     func stop() {
+        if isRecording {
+            movieFileOutput?.stopRecording()
+            isRecording = false
+        }
         recordingTimer?.invalidate()
         recordingTimer = nil
         countdownTimer?.invalidate()
@@ -862,30 +950,41 @@ final class CameraManager: NSObject, ObservableObject {
     }
 
     /// Reconfigure the session for the current mode + selected
-    /// formats. Runs on the session queue (begin/commitConfiguration).
+    /// formats. The format state is snapshotted here on the MAIN
+    /// thread first — the session queue (which does the
+    /// begin/commitConfiguration) must never read @Published state.
     /// Photo/Portrait use the .photo preset (full sensor resolution
     /// for capture; the preview renders at drawable size, so the
     /// extra pixels cost sampling, not a full-res filter pass).
     /// Video modes use the selected format's preset + active format +
     /// frame durations. Time-Lapse / Pano / Spatial record 1080p30.
     func applyModeFormat() {
+        let mode = self.mode
+        let videoFormat = self.resolvedVideoFormat()
+        let sloMoFormat = self.resolvedSloMoFormat()
+        let cinematicFormat = self.resolvedCinematicFormat()
+        let photoDims = self.resolvedPhotoFormat()?.dimensions
+        let actionMode = self.actionModeOn
         sessionQueue.async { [weak self] in
             guard let self, let device = self.videoInput?.device else { return }
             self.session.beginConfiguration()
             defer { self.session.commitConfiguration() }
-            switch self.mode {
+            switch mode {
             case .photo, .portrait:
                 self.session.sessionPreset = .photo
+                if let dims = photoDims {
+                    self.photoOutput?.maxPhotoDimensions = dims
+                }
             case .video:
-                self.applyVideoFormatChoice(self.resolvedVideoFormat(), device: device)
+                self.applyVideoFormatChoice(videoFormat, device: device, actionMode: actionMode, mode: mode)
             case .sloMo:
-                self.applyVideoFormatChoice(self.resolvedSloMoFormat(), device: device)
+                self.applyVideoFormatChoice(sloMoFormat, device: device, actionMode: false, mode: mode)
             case .cinematic:
-                self.applyVideoFormatChoice(self.resolvedCinematicFormat(), device: device)
+                self.applyVideoFormatChoice(cinematicFormat, device: device, actionMode: false, mode: mode)
             case .timeLapse, .pano, .spatial:
                 self.applyVideoFormatChoice(
                     VideoFormatChoice(id: "hd30", label: "HD · 30", preset: .hd1920x1080, fps: 30, width: 1920, height: 1080),
-                    device: device
+                    device: device, actionMode: false, mode: mode
                 )
             }
         }
@@ -896,7 +995,12 @@ final class CameraManager: NSObject, ObservableObject {
     /// (Setting the preset first keeps the active format compatible
     /// with it; .inputPriority leaves the format authoritative, which
     /// is how the 2.8K Action Mode format is selected.)
-    private func applyVideoFormatChoice(_ choice: VideoFormatChoice, device: AVCaptureDevice) {
+    private func applyVideoFormatChoice(
+        _ choice: VideoFormatChoice,
+        device: AVCaptureDevice,
+        actionMode: Bool,
+        mode: CameraMode
+    ) {
         if choice.preset != .inputPriority {
             session.sessionPreset = choice.preset
         } else {
@@ -919,7 +1023,7 @@ final class CameraManager: NSObject, ObservableObject {
             let duration = CMTime(value: 1, timescale: CMTimeScale(choice.fps))
             device.activeVideoMinFrameDuration = duration
             device.activeVideoMaxFrameDuration = duration
-            if actionModeOn && mode == .video && format.isVideoStabilizationModeSupported(.cinematicExtended) {
+            if actionMode && mode == .video && format.isVideoStabilizationModeSupported(.cinematicExtended) {
                 device.activeVideoStabilizationMode = .cinematicExtended
             } else if format.isVideoStabilizationModeSupported(.auto) {
                 device.activeVideoStabilizationMode = .auto
@@ -1104,27 +1208,38 @@ final class CameraManager: NSObject, ObservableObject {
                 connection.isVideoMirrored = self.isFrontCamera
             }
             self.session.commitConfiguration()
-            self.applyModeFormat()
+            // Re-apply the mode's format + zoom pills on the main
+            // thread (the format snapshot reads @Published state).
             DispatchQueue.main.async {
+                self.applyModeFormat()
                 self.recomputeZoomPills()
                 self.updateActionModeSupport()
             }
         }
     }
 
-    // MARK: Recording (timer only in Phase 1 — no file is written yet)
+    // MARK: Recording (AVCaptureMovieFileOutput, saved to Photos)
 
+    /// Start/stop video recording. The red shutter shows the stop
+    /// square while recording; the timer counts in the top bar.
+    /// Time-Lapse records real-time video here (true interval capture
+    /// is not implemented — see the report).
     func toggleRecording() {
-        isRecording.toggle()
         if isRecording {
-            recordingElapsed = 0
-            recordingTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
-                self?.recordingElapsed += 1
-            }
-        } else {
+            movieFileOutput?.stopRecording()
+            isRecording = false
             recordingTimer?.invalidate()
             recordingTimer = nil
-            recordingElapsed = 0
+            return
+        }
+        guard let movieOutput else { return }
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("video-\(UUID().uuidString).mov")
+        movieOutput.startRecording(to: url, recordingDelegate: self)
+        isRecording = true
+        recordingElapsed = 0
+        recordingTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+            self?.recordingElapsed += 1
         }
     }
 
@@ -1144,6 +1259,137 @@ final class CameraManager: NSObject, ObservableObject {
         case 3: timerSeconds = 5
         case 5: timerSeconds = 10
         default: timerSeconds = 0
+        }
+    }
+}
+
+// MARK: - Photo capture delegate (AVCapturePhotoCaptureDelegate)
+
+extension CameraManager: AVCapturePhotoCaptureDelegate {
+    func photoOutput(
+        _ output: AVCapturePhotoOutput,
+        didFinishProcessingPhoto photo: AVCapturePhoto,
+        error: Error?
+    ) {
+        guard error == nil else { return }
+        // The capture context snapshotted at shutter time — never
+        // read @Published state on this (arbitrary) queue.
+        captureContextLock.lock()
+        let context = _captureContext
+        let liveURL = livePhotoMovieURL
+        captureContextLock.unlock()
+
+        var photoData: Data?
+        if context.style.isIdentity {
+            // Unstyled: save the camera's own file data (full EXIF,
+            // HEIF/JPEG as captured).
+            photoData = photo.fileDataRepresentation()
+        } else if let cg = photo.cgImageRepresentation() {
+            // Styled: bake the same Core Image chain into the file.
+            // (Re-rendered as JPEG — the preview filter is only a
+            // preview; the file gets the same look.)
+            let orientation: UIImage.Orientation = context.isFrontCamera ? .leftMirrored : .right
+            let filtered = context.style.applied(to: CIImage(cgImage: cg))
+            let ciContext = CIContext()
+            if let outCG = ciContext.createCGImage(filtered, from: filtered.extent) {
+                photoData = UIImage(cgImage: outCG, scale: 1, orientation: orientation)
+                    .jpegData(compressionQuality: 0.92)
+            }
+            photoData = photoData ?? photo.fileDataRepresentation()
+        } else {
+            photoData = photo.fileDataRepresentation()
+        }
+        guard let data = photoData else { return }
+        savePhotoToLibrary(data: data, liveMovieURL: context.livePhoto ? liveURL : nil)
+    }
+
+    private func savePhotoToLibrary(data: Data, liveMovieURL: URL?) {
+        guard photoLibraryAuthorized() else { return }
+        PHPhotoLibrary.shared().performChanges({
+            let request = PHAssetCreationRequest.forAsset()
+            request.addResource(with: .photo, data: data, options: nil)
+            if let liveMovieURL {
+                request.addResource(with: .pairedVideo, fileURL: liveMovieURL, options: nil)
+            }
+        }) { [weak self] success, _ in
+            if let liveMovieURL {
+                try? FileManager.default.removeItem(at: liveMovieURL)
+            }
+            if success { self?.refreshLastPhotoThumbnail() }
+        }
+    }
+}
+
+// MARK: - Video recording delegate (AVCaptureFileOutputRecordingDelegate)
+
+extension CameraManager: AVCaptureFileOutputRecordingDelegate {
+    func fileOutput(
+        _ output: AVCaptureFileOutput,
+        didFinishRecordingTo outputFileURL: URL,
+        from connections: [AVCaptureConnection],
+        error: Error?
+    ) {
+        DispatchQueue.main.async { [weak self] in
+            self?.isRecording = false
+            self?.recordingElapsed = 0
+        }
+        guard error == nil else {
+            try? FileManager.default.removeItem(at: outputFileURL)
+            return
+        }
+        saveVideoToLibrary(fileURL: outputFileURL)
+    }
+
+    private func saveVideoToLibrary(fileURL: URL) {
+        guard photoLibraryAuthorized() else {
+            try? FileManager.default.removeItem(at: fileURL)
+            return
+        }
+        PHPhotoLibrary.shared().performChanges({
+            let request = PHAssetCreationRequest.forAsset()
+            request.addResource(with: .video, fileURL: fileURL, options: nil)
+        }) { [weak self] success, _ in
+            try? FileManager.default.removeItem(at: fileURL)
+            if success { self?.refreshLastPhotoThumbnail() }
+        }
+    }
+}
+
+// MARK: - Photos library (authorization + last-photo thumbnail)
+
+extension CameraManager {
+    /// Ask once for Photos add-only access (so captures can be saved).
+    /// Main thread only.
+    func requestPhotoAuthorizationIfNeeded() {
+        guard !photoAuthorizationRequested else { return }
+        photoAuthorizationRequested = true
+        PHPhotoLibrary.requestAuthorization(for: .addOnly) { _ in }
+    }
+
+    private func photoLibraryAuthorized() -> Bool {
+        let status = PHPhotoLibrary.authorizationStatus(for: .addOnly)
+        return status == .authorized || status == .limited
+    }
+
+    /// Fetch the most recent photo/video from the library for the
+    /// bottom-left thumbnail. Called once at launch and after every
+    /// successful save.
+    func refreshLastPhotoThumbnail() {
+        let options = PHFetchOptions()
+        options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
+        options.fetchLimit = 1
+        let assets = PHAsset.fetchAssets(with: options)
+        guard let asset = assets.firstObject else {
+            DispatchQueue.main.async { self.lastPhotoThumbnail = nil }
+            return
+        }
+        PHImageManager.default().requestImage(
+            for: asset,
+            targetSize: CGSize(width: 88, height: 88),
+            contentMode: .aspectFill,
+            options: nil
+        ) { [weak self] image, _ in
+            DispatchQueue.main.async { self?.lastPhotoThumbnail = image }
         }
     }
 }

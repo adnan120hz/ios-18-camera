@@ -19,8 +19,9 @@ import SwiftUI
 ///   Action Mode, timer countdown, macro flower icon.
 /// The preview is the hardened Metal-filtered pipeline
 /// (AVCaptureVideoDataOutput → CIContext → MTKView); no SwiftUI
-/// modifiers on it. Photo/video capture is Phase 2 — the shutter
-/// animates and the video timer counts, but nothing is saved yet.
+/// modifiers on it. Photo/video capture is implemented
+/// (AVCapturePhotoOutput + AVCaptureMovieFileOutput, saved to Photos
+/// with the selected Photographic Style baked into the photo).
 struct CameraView: View {
     @StateObject private var manager = CameraManager()
     @State private var photoFlash = false
@@ -117,7 +118,7 @@ struct CameraView: View {
                 stylesOnboarding
             }
 
-            // Photo shutter flash (Phase 1 visual only).
+            // Photo shutter flash overlay.
             Color.white
                 .opacity(photoFlash ? 0.85 : 0)
                 .ignoresSafeArea()
@@ -959,19 +960,28 @@ struct CameraView: View {
 
     // MARK: - Shutter row
 
-    // Square last-photo thumbnail (slightly rounded corners), not a circle.
+    // Square last-photo thumbnail (slightly rounded corners), not a
+    // circle. Shows the most recent photo/video from the library.
     private var thumbnailButton: some View {
         Button {
             // Phase 2: open the photo library.
         } label: {
-            RoundedRectangle(cornerRadius: 5)
-                .fill(Color(white: 0.28))
-                .frame(width: 44, height: 44)
-                .overlay(
-                    Image(systemName: "photo")
-                        .font(.system(size: 16))
-                        .foregroundStyle(.white.opacity(0.65))
-                )
+            if let image = manager.lastPhotoThumbnail {
+                Image(uiImage: image)
+                    .resizable()
+                    .aspectRatio(contentMode: .fill)
+                    .frame(width: 44, height: 44)
+                    .clipShape(RoundedRectangle(cornerRadius: 5))
+            } else {
+                RoundedRectangle(cornerRadius: 5)
+                    .fill(Color(white: 0.28))
+                    .frame(width: 44, height: 44)
+                    .overlay(
+                        Image(systemName: "photo")
+                            .font(.system(size: 16))
+                            .foregroundStyle(.white.opacity(0.65))
+                    )
+            }
         }
         .buttonStyle(.plain)
     }

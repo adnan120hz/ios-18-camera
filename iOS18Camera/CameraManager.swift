@@ -1237,7 +1237,7 @@ final class CameraManager: NSObject, ObservableObject {
             recordingTimer = nil
             return
         }
-        guard let movieOutput else { return }
+        guard let movieOutput = movieFileOutput else { return }
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("video-\(UUID().uuidString).mov")
         movieOutput.startRecording(to: url, recordingDelegate: self)

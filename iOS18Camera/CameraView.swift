@@ -324,7 +324,7 @@ struct CameraView: View {
         isActive: Bool,
         action: @escaping () -> Void
     ) -> some View {
-        Button(action: action) label: {
+        Button(action: action) {
             ZStack {
                 Circle()
                     .fill(Color.white.opacity(isActive ? 0.32 : 0.15))

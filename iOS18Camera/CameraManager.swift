@@ -16,6 +16,31 @@ enum CameraMode: String, CaseIterable, Identifiable {
     case spatial = "SPATIAL"
     case pano = "PANO"
 
+    /// Modes shown in the selector. Spatial video needs iPhone 15
+    /// Pro or later — there is no public AVFoundation capability
+    /// flag for it, so Pro models are identified by machine string
+    /// (15 Pro / Pro Max, 16 Pro / Pro Max; newer Pro models need
+    /// adding here). The reference photos and the iPhone 16 video
+    /// show no SPATIAL mode on non-Pro phones.
+    static var availableCases: [CameraMode] {
+        allCases.filter { $0 != .spatial || supportsSpatialVideo }
+    }
+
+    static var supportsSpatialVideo: Bool {
+        let proModels = ["iPhone16,1", "iPhone16,2", "iPhone17,1", "iPhone17,2"]
+        return proModels.contains(machineIdentifier)
+    }
+
+    private static var machineIdentifier: String {
+        var systemInfo = utsname()
+        uname(&systemInfo)
+        return withUnsafePointer(to: &systemInfo.machine) {
+            $0.withMemoryRebound(to: CChar.self, capacity: 1) {
+                String(validatingUTF8: $0) ?? ""
+            }
+        }
+    }
+
     var id: String { rawValue }
 
     /// Modes that record video (red shutter, timer, zoom pills).
@@ -99,7 +124,14 @@ final class CameraManager: NSObject, ObservableObject {
     // UI state
     @Published var mode: CameraMode = .photo
     @Published var flashMode: FlashMode = .auto
-    @Published var livePhotoOn = true
+    // Live Photo is OFF and has no toggle: this session also holds
+    // an AVCaptureMovieFileOutput, so AVCapturePhotoOutput reports
+    // isLivePhotoCaptureSupported == NO, and setting
+    // livePhotoMovieFileURL with livePhotoCaptureEnabled == NO
+    // throws an NSInvalidArgumentException on the shutter (the app
+    // crashed on the first photo). Real Live Photos need video via
+    // AVCaptureVideoDataOutput + AVAssetWriter instead of
+    // MovieFileOutput — a later rework, not a flag flip.
     @Published var zoomFactor: Double = 1.0
     @Published var showZoomDial = false
     @Published var portraitLighting = 0
@@ -529,24 +561,17 @@ final class CameraManager: NSObject, ObservableObject {
         // delegate runs on an arbitrary queue and must never read
         // @Published state.
         captureContextLock.lock()
-        _captureContext = CaptureContext(style: styleParams, isFrontCamera: isFrontCamera, livePhoto: livePhotoOn)
+        _captureContext = CaptureContext(style: styleParams, isFrontCamera: isFrontCamera)
         captureContextLock.unlock()
-        var settings: AVCapturePhotoSettings
+        // Still photos only — never set livePhotoMovieFileURL (see
+        // the Live Photo note at the top of this class: it throws
+        // on the shutter).
+        let settings: AVCapturePhotoSettings
         if selectedPhotoCodecID == "hevc" && photoOutput.availablePhotoCodecTypes.contains(.hevc) {
             settings = AVCapturePhotoSettings(format: [AVVideoCodecKey: AVVideoCodecType.hevc])
         } else {
             settings = AVCapturePhotoSettings(format: [AVVideoCodecKey: AVVideoCodecType.jpeg])
         }
-        captureContextLock.lock()
-        if livePhotoOn {
-            let url = FileManager.default.temporaryDirectory
-                .appendingPathComponent("live-\(UUID().uuidString).mov")
-            settings.livePhotoMovieFileURL = url
-            livePhotoMovieURL = url
-        } else {
-            livePhotoMovieURL = nil
-        }
-        captureContextLock.unlock()
         photoOutput.capturePhoto(with: settings, delegate: self)
     }
 
@@ -610,17 +635,14 @@ final class CameraManager: NSObject, ObservableObject {
     @Published var lastPhotoThumbnail: UIImage?
 
     /// The capture context snapshotted on the main thread at shutter
-    /// time (style params + camera side + Live Photo) — the photo
-    /// delegate runs on an arbitrary queue and must never read
-    /// @Published state.
+    /// time (style params + camera side) — the photo delegate runs
+    /// on an arbitrary queue and must never read @Published state.
     private struct CaptureContext {
         var style: StyleFilterParams
         var isFrontCamera: Bool
-        var livePhoto: Bool
     }
     private let captureContextLock = NSLock()
-    private var _captureContext = CaptureContext(style: .identity, isFrontCamera: false, livePhoto: false)
-    private var livePhotoMovieURL: URL?
+    private var _captureContext = CaptureContext(style: .identity, isFrontCamera: false)
     private var photoAuthorizationRequested = false
 
     /// Video data output feeding the filtered live preview
@@ -1184,6 +1206,9 @@ final class CameraManager: NSObject, ObservableObject {
     }
 
     func switchCamera() {
+        // Never flip mid-recording: swapping the input while the
+        // movie output is recording corrupts the recording.
+        guard !isRecording else { return }
         isFrontCamera.toggle()
         guard let currentInput = videoInput else { return }
         let newPosition: AVCaptureDevice.Position = isFrontCamera ? .front : .back
@@ -1284,7 +1309,6 @@ extension CameraManager: AVCapturePhotoCaptureDelegate {
         // read @Published state on this (arbitrary) queue.
         captureContextLock.lock()
         let context = _captureContext
-        let liveURL = livePhotoMovieURL
         captureContextLock.unlock()
 
         var photoData: Data?
@@ -1308,21 +1332,15 @@ extension CameraManager: AVCapturePhotoCaptureDelegate {
             photoData = photo.fileDataRepresentation()
         }
         guard let data = photoData else { return }
-        savePhotoToLibrary(data: data, liveMovieURL: context.livePhoto ? liveURL : nil)
+        savePhotoToLibrary(data: data)
     }
 
-    private func savePhotoToLibrary(data: Data, liveMovieURL: URL?) {
+    private func savePhotoToLibrary(data: Data) {
         guard photoLibraryAuthorized() else { return }
         PHPhotoLibrary.shared().performChanges({
             let request = PHAssetCreationRequest.forAsset()
             request.addResource(with: .photo, data: data, options: nil)
-            if let liveMovieURL {
-                request.addResource(with: .pairedVideo, fileURL: liveMovieURL, options: nil)
-            }
         }) { [weak self] success, _ in
-            if let liveMovieURL {
-                try? FileManager.default.removeItem(at: liveMovieURL)
-            }
             if success { self?.refreshLastPhotoThumbnail() }
         }
     }

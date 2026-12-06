@@ -38,7 +38,7 @@ struct CameraView: View {
     @State private var sunDragStartExposure: Double?
 
     private enum ControlKind: String, CaseIterable {
-        case flash, livePhoto, styles, aspect, exposure, timer, actionMode
+        case flash, styles, aspect, exposure, timer, actionMode
     }
 
     var body: some View {
@@ -83,6 +83,15 @@ struct CameraView: View {
                     .position(x: rect.midX, y: rect.midY)
             }
 
+            // Portrait lighting (yellow pill + cube/circles), inside
+            // the preview above the mode row — measured: pill center
+            // 74 pt above the preview bottom, cube row 35 pt above
+            // it. Never in the bottom black area.
+            if manager.mode == .portrait && !manager.controlsExpanded && !manager.stylesPickerOpen && !manager.customizePadOpen {
+                portraitLightingOverlay
+                    .position(x: rect.midX, y: rect.maxY - 53)
+            }
+
             // Zoom dial overlay (long-press on a pill only),
             // anchored to the preview's bottom edge.
             if manager.showZoomDial {
@@ -110,13 +119,15 @@ struct CameraView: View {
                     .frame(height: manager.topBarHeight(for: geo.size))
                 Spacer()
                 bottomControls
-                    // In the 16:9 modes the controls float over the
-                    // lower part of the preview box (which ends at
-                    // rect.maxY, 771 pt on a 390x844 screen), leaving
-                    // the bottom ~73 pt pure black — so lift the stack
-                    // off the screen bottom. Box modes keep the
-                    // screen-bottom anchoring (controls sit in the
-                    // black area below the box).
+                    // The bottom stack (mode row + shutter) sits at
+                    // the SAME screen position in every mode — mode
+                    // center 660 pt, shutter center 723.5 pt on a
+                    // 390x844 screen — so it is lifted off the
+                    // screen bottom in the 16:9 modes (where it
+                    // floats over the preview's lower part) AND in
+                    // the box modes (where it sits in the black area
+                    // below the box), leaving the bottom ~87 pt
+                    // black in box modes.
                     .padding(.bottom, bottomLift(for: geo.size, previewRect: rect))
             }
 
@@ -135,15 +146,20 @@ struct CameraView: View {
         }
     }
 
-    /// Extra bottom padding for bottomControls in the 16:9 modes:
-    /// lifts the stack so its bottom ends ~9 pt above the preview's
-    /// bottom edge — the shutter row then ends at ~756 pt on a
-    /// 390x844 screen (measured 756 pt), the mode row at ~651-668 pt,
-    /// and the bottom ~73 pt stays pure black. Box modes: 0 (the
-    /// stack stays anchored to the screen bottom).
+    /// Extra bottom padding for bottomControls: lifts the stack so
+    /// its bottom ends ~81 pt above the screen bottom on a 390x844
+    /// screen — the shutter row then ends at ~757 pt, the mode row
+    /// at ~651-668 pt, in EVERY mode (measured: mode center 660 pt,
+    /// shutter center 723.5 pt in Photo, Video, Slo-Mo, Time-Lapse,
+    /// Pano and Portrait alike). The old code returned 0 in box
+    /// modes, anchoring the stack to the screen bottom ~80 pt too
+    /// low.
     private func bottomLift(for size: CGSize, previewRect rect: CGRect) -> CGFloat {
-        guard manager.isFullBleedMode else { return 0 }
-        return size.height - rect.maxY + 9
+        let scale = size.height / 844
+        if manager.isFullBleedMode {
+            return size.height - rect.maxY + 9
+        }
+        return 81 * scale
     }
 
     private func signed(_ value: Double) -> String {
@@ -386,20 +402,10 @@ struct CameraView: View {
                             .frame(width: 44, height: 44)
                         }
                         .buttonStyle(.plain)
-                    } else {
-                        Button { manager.livePhotoOn.toggle() } label: {
-                            ZStack {
-                                Circle()
-                                    .stroke(Color.white, style: StrokeStyle(lineWidth: 1.5, dash: [2, 2.5]))
-                                    .frame(width: 36, height: 36)
-                                Image(systemName: manager.livePhotoOn ? "livephoto" : "livephoto.slash")
-                                    .font(.system(size: 16, weight: .semibold))
-                                    .foregroundStyle(.white)
-                            }
-                            .frame(width: 44, height: 44)
-                        }
-                        .buttonStyle(.plain)
                     }
+                    // No Live Photo button: Live Photo cannot work in
+                    // this session (MovieFileOutput present) — the
+                    // toggle crashed the app on the shutter.
                 }
                 .padding(.horizontal, 16)
             }
@@ -471,36 +477,48 @@ struct CameraView: View {
     // MARK: - Panorama guide (Pano mode only)
 
     private var panoGuide: some View {
-        VStack(spacing: 14) {
-            ZStack(alignment: .leading) {
-                // Yellow horizontal guide line across the viewfinder.
-                Rectangle()
-                    .fill(Color.cameraYellow)
-                    .frame(height: 2)
-                HStack(spacing: 18) {
+        // Measured: the yellow line is a hairline (~0.5 pt) at the
+        // preview's vertical center (422 pt on a 390x844 screen);
+        // the thumbnail strip is 66x79 pt centered on the line; the
+        // arrow is a fat block arrow, 43x39 pt; the instruction bar
+        // is ~24 pt tall with its text centered ~69 pt below the
+        // line. The old VStack put the line ~25 pt too high, the
+        // line 4x too thick, the strip too tall and the arrow too
+        // small.
+        ZStack {
+            // Yellow horizontal guide line across the viewfinder.
+            Rectangle()
+                .fill(Color.cameraYellow)
+                .frame(height: 0.5)
+            // Thumbnail strip + arrow, centered on the line, at the
+            // left edge of the viewfinder.
+            HStack {
+                HStack(spacing: 14) {
                     // Small thumbnail strip (mini preview of the pano so far).
                     RoundedRectangle(cornerRadius: 4)
                         .fill(Color(white: 0.28))
-                        .frame(width: 64, height: 96)
+                        .frame(width: 66, height: 79)
                         .overlay(
                             Image(systemName: "photo")
                                 .font(.system(size: 16))
                                 .foregroundStyle(.white.opacity(0.65))
                         )
-                    Image(systemName: "arrow.right")
-                        .font(.system(size: 30, weight: .bold))
-                        .foregroundStyle(.white)
+                    PanoArrowShape()
+                        .fill(Color.white)
+                        .frame(width: 43, height: 39)
                 }
-                .padding(.leading, 16)
+                .padding(.leading, 8)
+                Spacer()
             }
-            .frame(height: 96)
             Text("Move iPhone continuously when taking a Panorama.")
-                .font(.system(size: 16, weight: .medium))
+                .font(.system(size: 15, weight: .medium))
                 .foregroundStyle(.white)
-                .padding(.vertical, 10)
+                .padding(.vertical, 4)
                 .frame(maxWidth: .infinity)
                 .background(Color.black.opacity(0.35))
+                .offset(y: 69)
         }
+        .frame(height: 170)
     }
 
     // MARK: - Bottom area
@@ -510,33 +528,49 @@ struct CameraView: View {
             if manager.customizePadOpen {
                 styleCustomizePad
             } else {
-                if manager.mode == .portrait && !manager.controlsExpanded && !manager.stylesPickerOpen {
-                    portraitLightingRow
-                }
-                if !manager.controlsExpanded && !manager.stylesPickerOpen && manager.zoomPills.count > 1 {
+                // The zoom pills stay visible while the controls are
+                // open (the real app keeps the "1x" circle, shifted
+                // up with the preview) — only the styles picker
+                // hides them. The 17 pt bottom padding sets the
+                // measured pill-to-mode gap (~26 pt center to center
+                // 63.5 pt).
+                if !manager.stylesPickerOpen && manager.zoomPills.count > 1 {
                     zoomPillRow
+                        .padding(.bottom, 17)
                 }
                 if manager.controlsExpanded && !manager.stylesPickerOpen {
                     controlsRow
+                        .padding(.bottom, 7)
                     if selectedControl == .exposure {
                         exposureSlider
                     }
                 }
-                // The styles picker sits where the mode selector was
-                // (under the controls row when it is open).
+                // The styles picker sits where the mode selector was.
+                // The mode selector is HIDDEN while the controls are
+                // open — the controls row takes its place (the old
+                // build showed both). The 4 pt bottom padding sets
+                // the measured mode-to-shutter gap (~13.5 pt).
                 if manager.stylesPickerOpen {
                     stylesPicker
-                } else {
+                } else if !manager.controlsExpanded {
                     modeSelector
+                        .padding(.bottom, 4)
                 }
                 HStack {
                     thumbnailButton
                     Spacer()
                     shutterButton
                     Spacer()
-                    flipButton
+                    // No flip in Pano (panoramas need the back
+                    // camera) — keep a clear spacer so the shutter
+                    // stays centered.
+                    if manager.mode == .pano {
+                        Color.clear.frame(width: 48, height: 48)
+                    } else {
+                        flipButton
+                    }
                 }
-                .padding(.horizontal, 30)
+                .padding(.horizontal, 18)
             }
         }
         .padding(.bottom, 6)
@@ -559,17 +593,24 @@ struct CameraView: View {
 
     // MARK: - Portrait lighting (Portrait mode only)
 
-    private var portraitLightingRow: some View {
-        VStack(spacing: 10) {
-            // Plain gray text (no yellow pill background), like the
-            // real Camera app.
+    /// Yellow pill with black text (measured 128x23 pt) + cube and
+    /// selector circles below it. Shown as a preview overlay (see
+    // cameraBody) — the gray plain text in the old build was a
+    /// misread of a dark video frame; the real label is a yellow
+    /// pill, and it sits INSIDE the preview, not in the bottom
+    /// black area.
+    private var portraitLightingOverlay: some View {
+        VStack(spacing: 16) {
             Text(CameraManager.portraitLightingNames[manager.portraitLighting])
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(.white.opacity(0.75))
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(.black)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 3)
+                .background(Color.cameraYellow, in: Capsule())
             HStack(spacing: 22) {
                 Button { manager.portraitLighting = 0 } label: {
                     Image(systemName: "cube")
-                        .font(.system(size: 22, weight: .semibold))
+                        .font(.system(size: 28, weight: .semibold))
                         .foregroundStyle(manager.portraitLighting == 0 ? Color.cameraYellow : .white.opacity(0.85))
                 }
                 .buttonStyle(.plain)
@@ -591,8 +632,8 @@ struct CameraView: View {
     private var modeSelector: some View {
         ScrollViewReader { proxy in
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 30) {
-                    ForEach(CameraMode.allCases) { mode in
+                HStack(spacing: 35) {
+                    ForEach(CameraMode.availableCases) { mode in
                         Text(mode.rawValue)
                             .font(.system(size: 13, weight: manager.mode == mode ? .bold : .semibold))
                             .foregroundStyle(
@@ -627,7 +668,7 @@ struct CameraView: View {
 
     /// Inactive modes fade with distance from the active one.
     private func modeOpacity(for mode: CameraMode) -> Double {
-        let all = CameraMode.allCases
+        let all = CameraMode.availableCases
         guard let activeIdx = all.firstIndex(of: manager.mode),
               let idx = all.firstIndex(of: mode) else { return 1 }
         switch abs(activeIdx - idx) {
@@ -641,13 +682,15 @@ struct CameraView: View {
     // MARK: - Controls row (expanded, per-mode tool set)
 
     /// Tools shown in the expanded controls row, iPhone 16 order:
-    /// flash, live, styles (pad icon), aspect, exposure, timer.
-    /// No Night button — Night mode is automatic, not a row button.
-    /// Video mode gets flash / exposure / Action Mode instead.
+    /// flash, styles (pad icon), aspect, exposure, timer. No Night
+    /// button — Night mode is automatic, not a row button. No Live
+    /// Photo button — Live Photo cannot work in this session (it
+    /// crashed the app on the shutter). Video mode gets flash /
+    /// exposure / Action Mode instead.
     private var controlToolsForMode: [ControlKind] {
         switch manager.mode {
         case .photo, .portrait, .spatial:
-            return [.flash, .livePhoto, .styles, .aspect, .exposure, .timer]
+            return [.flash, .styles, .aspect, .exposure, .timer]
         case .video:
             return manager.actionModeSupported ? [.flash, .exposure, .actionMode] : [.flash, .exposure]
         case .sloMo, .cinematic, .pano:
@@ -658,13 +701,18 @@ struct CameraView: View {
     }
 
     private var controlsRow: some View {
-        HStack(spacing: 10) {
-            Spacer(minLength: 0)
+        // Spread edge-to-edge (measured: first/last circle centers
+        // 41 pt from the screen edges, ~77 pt pitch) — not clustered
+        // in the middle.
+        HStack(spacing: 0) {
             ForEach(controlToolsForMode, id: \.self) { kind in
                 controlToolButton(kind)
+                if kind != controlToolsForMode.last {
+                    Spacer()
+                }
             }
-            Spacer(minLength: 0)
         }
+        .padding(.horizontal, 18)
     }
 
     @ViewBuilder
@@ -678,15 +726,6 @@ struct CameraView: View {
                 Image(systemName: manager.flashMode.iconName)
                     .font(.system(size: 18, weight: .semibold))
                     .foregroundStyle(manager.flashMode != .off ? Color.cameraYellow : .white)
-            }
-        case .livePhoto:
-            controlButtonShell(isActive: manager.livePhotoOn) {
-                selectedControl = .livePhoto
-                manager.livePhotoOn.toggle()
-            } content: {
-                Image(systemName: manager.livePhotoOn ? "livephoto" : "livephoto.slash")
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(manager.livePhotoOn ? Color.cameraYellow : .white)
             }
         case .styles:
             controlButtonShell(isActive: manager.stylesPickerOpen) {
@@ -776,7 +815,7 @@ struct CameraView: View {
         ZStack {
             Circle()
                 .fill(Color.white.opacity(isActive ? 0.32 : 0.15))
-                .frame(width: 40, height: 40)
+                .frame(width: 44, height: 44)
             content()
         }
     }
@@ -989,12 +1028,12 @@ struct CameraView: View {
                 Image(uiImage: image)
                     .resizable()
                     .aspectRatio(contentMode: .fill)
-                    .frame(width: 44, height: 44)
+                    .frame(width: 48, height: 48)
                     .clipShape(RoundedRectangle(cornerRadius: 5))
             } else {
                 RoundedRectangle(cornerRadius: 5)
                     .fill(Color(white: 0.28))
-                    .frame(width: 44, height: 44)
+                    .frame(width: 48, height: 48)
                     .overlay(
                         Image(systemName: "photo")
                             .font(.system(size: 16))
@@ -1010,15 +1049,17 @@ struct CameraView: View {
             ZStack {
                 if manager.mode.isVideoFamily {
                     // Dotted white ring for Time-Lapse / Slo-Mo,
-                    // plain ring for Video / Cinematic.
+                    // plain ring for Video / Cinematic. Measured:
+                    // outer ring 67 pt, ~3 pt stroke; dotted ring
+                    // ~70 pt diameter, dense ticks.
                     if manager.mode == .timeLapse || manager.mode == .sloMo {
                         Circle()
-                            .stroke(Color.white, style: StrokeStyle(lineWidth: 3, dash: [2, 5]))
-                            .frame(width: 80, height: 80)
+                            .stroke(Color.white, style: StrokeStyle(lineWidth: 3, dash: [1.5, 2.5]))
+                            .frame(width: 70, height: 70)
                     } else {
                         Circle()
-                            .stroke(Color.white, lineWidth: 4)
-                            .frame(width: 72, height: 72)
+                            .stroke(Color.white, lineWidth: 3)
+                            .frame(width: 67, height: 67)
                     }
                     if manager.isRecording {
                         RoundedRectangle(cornerRadius: 6)
@@ -1027,15 +1068,15 @@ struct CameraView: View {
                     } else {
                         Circle()
                             .fill(Color.red)
-                            .frame(width: 58, height: 58)
+                            .frame(width: 57, height: 57)
                     }
                 } else {
                     Circle()
-                        .stroke(Color.white, lineWidth: 4)
-                        .frame(width: 72, height: 72)
+                        .stroke(Color.white, lineWidth: 3)
+                        .frame(width: 67, height: 67)
                     Circle()
                         .fill(Color.white)
-                        .frame(width: 58, height: 58)
+                        .frame(width: 56, height: 56)
                 }
             }
         }
@@ -1114,7 +1155,7 @@ private struct ZoomPillButton: View {
             Text(CameraManager.zoomLabel(for: factor))
                 .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(isActive ? Color.cameraYellow : .white)
-                .frame(width: 46, height: 46)
+                .frame(width: 48, height: 48)
                 .background(
                     Circle().fill(Color.black.opacity(0.45))
                 )
@@ -1248,6 +1289,23 @@ struct ZoomDialView: View {
                     manager.pokeZoomDial()
                 }
         )
+    }
+}
+
+/// Fat block arrow for the Pano guide (measured 43x39 pt) — the
+/// SF "arrow.right" glyph is too small and too thin.
+private struct PanoArrowShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        var p = Path()
+        p.move(to: CGPoint(x: rect.minX, y: rect.minY + 13))
+        p.addLine(to: CGPoint(x: rect.minX + 26, y: rect.minY + 13))
+        p.addLine(to: CGPoint(x: rect.minX + 26, y: rect.minY))
+        p.addLine(to: CGPoint(x: rect.maxX, y: rect.midY))
+        p.addLine(to: CGPoint(x: rect.minX + 26, y: rect.maxY))
+        p.addLine(to: CGPoint(x: rect.minX + 26, y: rect.maxY - 13))
+        p.addLine(to: CGPoint(x: rect.minX, y: rect.maxY - 13))
+        p.closeSubpath()
+        return p
     }
 }
 

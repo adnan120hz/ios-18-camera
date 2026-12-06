@@ -145,22 +145,22 @@ struct CameraPreviewView: UIViewRepresentable {
         private func applyStyle(to image: CIImage, params: StyleFilterParams) -> CIImage {
             var out = image
             if params.warmth != 0 || params.tint != 0 {
-                let filter = CIFilter.temperatureAndTint()
-                filter.inputImage = out
-                filter.neutral = CIVector(x: 6500, y: 0)
-                filter.targetNeutral = CIVector(
-                    x: 6500 + CGFloat(params.warmth),
-                    y: CGFloat(params.tint)
+                let filter = CIFilter(name: "CITemperatureAndTint")
+                filter?.setValue(out, forKey: kCIInputImageKey)
+                filter?.setValue(CIVector(x: 6500, y: 0), forKey: "inputNeutral")
+                filter?.setValue(
+                    CIVector(x: 6500 + CGFloat(params.warmth), y: CGFloat(params.tint)),
+                    forKey: "inputTargetNeutral"
                 )
-                if let result = filter.outputImage { out = result }
+                if let result = filter?.outputImage { out = result }
             }
             if params.saturation != 1 || params.brightness != 0 || params.contrast != 1 {
-                let filter = CIFilter.colorControls()
-                filter.inputImage = out
-                filter.saturation = Float(params.saturation)
-                filter.brightness = Float(params.brightness)
-                filter.contrast = Float(params.contrast)
-                if let result = filter.outputImage { out = result }
+                let filter = CIFilter(name: "CIColorControls")
+                filter?.setValue(out, forKey: kCIInputImageKey)
+                filter?.setValue(Float(params.saturation), forKey: kCIInputSaturationKey)
+                filter?.setValue(Float(params.brightness), forKey: kCIInputBrightnessKey)
+                filter?.setValue(Float(params.contrast), forKey: kCIInputContrastKey)
+                if let result = filter?.outputImage { out = result }
             }
             return out
         }

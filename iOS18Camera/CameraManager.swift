@@ -115,8 +115,11 @@ final class CameraManager: NSObject, ObservableObject {
     /// True when a non-Standard style is active (Styles icon highlight).
     var stylesSelected: Bool { selectedStyleID != PhotoStyle.standard.id }
 
-    /// Resolved Core Image parameters for the live preview, from the
+    /// Resolved style parameters for the live preview, from the
     /// selected style + pad offsets, scaled by the intensity slider.
+    /// Applied in CameraView as SwiftUI view modifiers on the preview
+    /// (.saturation / .brightness / .contrast / .colorMultiply) —
+    /// cheap GPU-composited view effects, no per-frame filtering.
     var styleParams: StyleFilterParams {
         StyleFilterParams.resolved(
             for: selectedStyle, tone: styleTone, color: styleColor, intensity: styleIntensity
@@ -198,33 +201,6 @@ final class CameraManager: NSObject, ObservableObject {
     private var videoInput: AVCaptureDeviceInput?
     private var recordingTimer: Timer?
 
-    /// Video data output feeding the filtered live preview
-    /// (AVCaptureVideoPreviewLayer cannot take a CIFilter, so the
-    /// preview renders the frames itself). Created in startSession.
-    private(set) var videoOutput: AVCaptureVideoDataOutput?
-
-    /// The preview view's sample-buffer delegate, held weakly and
-    /// applied whenever the output exists (the output is created
-    /// asynchronously, so registration must survive that ordering).
-    private weak var filterDelegate: (any AVCaptureVideoDataOutputSampleBufferDelegate)?
-    private var filterDelegateQueue: DispatchQueue?
-
-    /// Register the preview renderer as the video-output delegate.
-    /// Safe to call before the output exists — it is applied as soon
-    /// as startSession creates it.
-    func registerFilterDelegate(
-        _ delegate: (any AVCaptureVideoDataOutputSampleBufferDelegate)?,
-        queue: DispatchQueue?
-    ) {
-        filterDelegate = delegate
-        filterDelegateQueue = queue
-        if let output = videoOutput, let delegate, let queue {
-            output.setSampleBufferDelegate(delegate, queue: queue)
-        } else if let output = videoOutput {
-            output.setSampleBufferDelegate(nil, queue: nil)
-        }
-    }
-
     // MARK: Session
 
     /// Request camera access (if needed) and start the preview session.
@@ -247,11 +223,11 @@ final class CameraManager: NSObject, ObservableObject {
         guard !session.isRunning else { return }
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self else { return }
-            // .high (1280x720) — the filtered live preview renders every
-            // frame through Core Image; full-sensor .photo frames would
-            // be wasted work for the viewfinder. Phase 2 capture will
-            // reconfigure the session when it needs full resolution.
-            self.session.sessionPreset = .high
+            // .photo — full-sensor frames for the preview layer, as in
+            // 1.2 (device-proven). The style effect is a SwiftUI view
+            // modifier on the preview, not a per-frame filter, so the
+            // session needs no video data output.
+            self.session.sessionPreset = .photo
             self.session.beginConfiguration()
             if self.videoInput == nil {
                 let position: AVCaptureDevice.Position = self.isFrontCamera ? .front : .back
@@ -260,29 +236,6 @@ final class CameraManager: NSObject, ObservableObject {
                    self.session.canAddInput(input) {
                     self.session.addInput(input)
                     self.videoInput = input
-                }
-            }
-            if self.videoOutput == nil {
-                let output = AVCaptureVideoDataOutput()
-                output.videoSettings = [
-                    kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA
-                ]
-                output.alwaysDiscardsLateVideoFrames = true
-                if self.session.canAddOutput(output) {
-                    self.session.addOutput(output)
-                    self.videoOutput = output
-                    if let connection = output.connection(with: .video) {
-                        if connection.isVideoOrientationSupported {
-                            connection.videoOrientation = .portrait
-                        }
-                        if connection.isVideoMirroringSupported {
-                            connection.isVideoMirrored = self.isFrontCamera
-                        }
-                    }
-                    if let delegate = self.filterDelegate,
-                       let queue = self.filterDelegateQueue {
-                        output.setSampleBufferDelegate(delegate, queue: queue)
-                    }
                 }
             }
             self.session.commitConfiguration()
@@ -396,11 +349,6 @@ final class CameraManager: NSObject, ObservableObject {
         } else {
             session.addInput(currentInput)
             isFrontCamera.toggle()
-        }
-        // Keep the filtered preview mirrored for the front camera.
-        if let connection = videoOutput?.connection(with: .video),
-           connection.isVideoMirroringSupported {
-            connection.isVideoMirrored = isFrontCamera
         }
         session.commitConfiguration()
     }

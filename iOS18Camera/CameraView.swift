@@ -1,8 +1,12 @@
 import SwiftUI
 
 /// iOS 18 Camera UI — Phase 1.2 + Photographic Styles (iPhone 16
-/// generation on every device: 15 styles in Undertones + Moods, live
-/// Core Image preview, tone/color pad + intensity slider).
+/// generation on every device: 15 styles in Undertones + Moods,
+/// applied to the live preview as SwiftUI view modifiers, tone/color
+/// pad + intensity slider). The preview is the 1.2
+/// AVCaptureVideoPreviewLayer implementation — the Metal-filtered
+/// pipeline (AVCaptureVideoDataOutput → CIContext → MTKView) froze
+/// the phone on launch and was removed.
 /// Matched to the real Camera app on the user's phone: distinct
 /// top-bar circle styles, single zoom indicator with a zoom dial,
 /// dotted shutter ring for Time-Lapse / Slo-Mo, video quality
@@ -32,7 +36,17 @@ struct CameraView: View {
             // top/bottom, 16:9 taller, 1:1 square). The top bar and
             // bottom controls sit in the black areas.
             GeometryReader { geo in
-                CameraPreviewView(session: manager.session, manager: manager)
+                // The style effect is SwiftUI view modifiers on the
+                // preview itself (saturation / brightness / contrast /
+                // warm-cool tint) — cheap GPU-composited view effects,
+                // no per-frame filtering. Standard = identity, B&W
+                // styles resolve to saturation 0. Updates live while
+                // swiping styles or dragging the tone/color pad.
+                CameraPreviewView(session: manager.session)
+                    .saturation(manager.styleParams.saturation)
+                    .brightness(manager.styleParams.brightness)
+                    .contrast(manager.styleParams.contrast)
+                    .colorMultiply(manager.styleParams.swiftUITint)
                     .frame(
                         width: geo.size.width,
                         height: geo.size.width / manager.portraitAspect

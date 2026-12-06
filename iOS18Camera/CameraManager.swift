@@ -77,8 +77,8 @@ enum FlashMode: String, CaseIterable {
         }
     }
 
-    /// The AVCaptureFlashMode for this setting.
-    var avCaptureMode: AVCaptureFlashMode {
+    /// The AVCaptureDevice.FlashMode for this setting.
+    var avCaptureMode: AVCaptureDevice.FlashMode {
         switch self {
         case .off: return .off
         case .auto: return .auto

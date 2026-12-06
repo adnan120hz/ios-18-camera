@@ -78,7 +78,7 @@ final class CameraManager: NSObject, ObservableObject {
     @Published var showZoomDial = false
     @Published var portraitLighting = 0
     @Published var controlsExpanded = false
-    @Published var showStylesOnboarding = true
+    @Published var showStylesOnboarding = !UserDefaults.standard.bool(forKey: "stylesOnboardingSeen")
     @Published var isRecording = false
     @Published var recordingElapsed: TimeInterval = 0
     @Published var isFrontCamera = false
@@ -86,7 +86,64 @@ final class CameraManager: NSObject, ObservableObject {
     @Published var nightModeOn = false
     @Published var timerSeconds = 0 // 0 = Off, otherwise 3 / 5 / 10
     @Published var exposure: Double = 0
-    @Published var stylesSelected = false
+
+    // MARK: Photographic Styles (iPhone 16 generation on every device)
+
+    /// Selected style id, persisted across launches.
+    @Published var selectedStyleID: String = UserDefaults.standard.string(forKey: "photoStyleID") ?? PhotoStyle.standard.id {
+        didSet { UserDefaults.standard.set(selectedStyleID, forKey: "photoStyleID") }
+    }
+    /// Customize pad: tone (vertical, -1...1) and color (horizontal, -1...1).
+    @Published var styleTone: Double = UserDefaults.standard.double(forKey: "photoStyleTone") {
+        didSet { UserDefaults.standard.set(styleTone, forKey: "photoStyleTone") }
+    }
+    @Published var styleColor: Double = UserDefaults.standard.double(forKey: "photoStyleColor") {
+        didSet { UserDefaults.standard.set(styleColor, forKey: "photoStyleColor") }
+    }
+    /// Intensity slider (0...1, default 1 = full style effect).
+    @Published var styleIntensity: Double = (UserDefaults.standard.object(forKey: "photoStyleIntensity") as? Double) ?? 1.0 {
+        didSet { UserDefaults.standard.set(styleIntensity, forKey: "photoStyleIntensity") }
+    }
+    /// Styles picker strip open (replaces the mode selector).
+    @Published var stylesPickerOpen = false
+    /// Customize tone/color pad open (overlay over the viewfinder).
+    @Published var customizePadOpen = false
+
+    /// The selected style (Standard when the saved id is unknown).
+    var selectedStyle: PhotoStyle { PhotoStyle.byID(selectedStyleID) }
+
+    /// True when a non-Standard style is active (Styles icon highlight).
+    var stylesSelected: Bool { selectedStyleID != PhotoStyle.standard.id }
+
+    /// Resolved Core Image parameters for the live preview, from the
+    /// selected style + pad offsets, scaled by the intensity slider.
+    var styleParams: StyleFilterParams {
+        StyleFilterParams.resolved(
+            for: selectedStyle, tone: styleTone, color: styleColor, intensity: styleIntensity
+        )
+    }
+
+    func selectStyle(_ style: PhotoStyle) {
+        selectedStyleID = style.id
+    }
+
+    /// Return tone/color/intensity to the style's defaults.
+    func resetStyleAdjustments() {
+        styleTone = 0
+        styleColor = 0
+        styleIntensity = 1
+    }
+
+    /// Dismiss the Photographic Styles onboarding (shown once ever).
+    /// "Try It" also opens the styles picker.
+    func dismissStylesOnboarding(openPicker: Bool) {
+        UserDefaults.standard.set(true, forKey: "stylesOnboardingSeen")
+        showStylesOnboarding = false
+        if openPicker {
+            controlsExpanded = true
+            stylesPickerOpen = true
+        }
+    }
 
     /// Portrait lighting effect names, in selector order.
     static let portraitLightingNames = [
@@ -141,6 +198,33 @@ final class CameraManager: NSObject, ObservableObject {
     private var videoInput: AVCaptureDeviceInput?
     private var recordingTimer: Timer?
 
+    /// Video data output feeding the filtered live preview
+    /// (AVCaptureVideoPreviewLayer cannot take a CIFilter, so the
+    /// preview renders the frames itself). Created in startSession.
+    private(set) var videoOutput: AVCaptureVideoDataOutput?
+
+    /// The preview view's sample-buffer delegate, held weakly and
+    /// applied whenever the output exists (the output is created
+    /// asynchronously, so registration must survive that ordering).
+    private weak var filterDelegate: (any AVCaptureVideoDataOutputSampleBufferDelegate)?
+    private var filterDelegateQueue: DispatchQueue?
+
+    /// Register the preview renderer as the video-output delegate.
+    /// Safe to call before the output exists — it is applied as soon
+    /// as startSession creates it.
+    func registerFilterDelegate(
+        _ delegate: (any AVCaptureVideoDataOutputSampleBufferDelegate)?,
+        queue: DispatchQueue?
+    ) {
+        filterDelegate = delegate
+        filterDelegateQueue = queue
+        if let output = videoOutput, let delegate, let queue {
+            output.setSampleBufferDelegate(delegate, queue: queue)
+        } else if let output = videoOutput {
+            output.setSampleBufferDelegate(nil, queue: nil)
+        }
+    }
+
     // MARK: Session
 
     /// Request camera access (if needed) and start the preview session.
@@ -163,7 +247,11 @@ final class CameraManager: NSObject, ObservableObject {
         guard !session.isRunning else { return }
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self else { return }
-            self.session.sessionPreset = .photo
+            // .high (1280x720) — the filtered live preview renders every
+            // frame through Core Image; full-sensor .photo frames would
+            // be wasted work for the viewfinder. Phase 2 capture will
+            // reconfigure the session when it needs full resolution.
+            self.session.sessionPreset = .high
             self.session.beginConfiguration()
             if self.videoInput == nil {
                 let position: AVCaptureDevice.Position = self.isFrontCamera ? .front : .back
@@ -172,6 +260,29 @@ final class CameraManager: NSObject, ObservableObject {
                    self.session.canAddInput(input) {
                     self.session.addInput(input)
                     self.videoInput = input
+                }
+            }
+            if self.videoOutput == nil {
+                let output = AVCaptureVideoDataOutput()
+                output.videoSettings = [
+                    kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA
+                ]
+                output.alwaysDiscardsLateVideoFrames = true
+                if self.session.canAddOutput(output) {
+                    self.session.addOutput(output)
+                    self.videoOutput = output
+                    if let connection = output.connection(with: .video) {
+                        if connection.isVideoOrientationSupported {
+                            connection.videoOrientation = .portrait
+                        }
+                        if connection.isVideoMirroringSupported {
+                            connection.isVideoMirrored = self.isFrontCamera
+                        }
+                    }
+                    if let delegate = self.filterDelegate,
+                       let queue = self.filterDelegateQueue {
+                        output.setSampleBufferDelegate(delegate, queue: queue)
+                    }
                 }
             }
             self.session.commitConfiguration()
@@ -195,6 +306,10 @@ final class CameraManager: NSObject, ObservableObject {
         if isRecording {
             toggleRecording()
         }
+        // The styles picker belongs to the photo family; close it
+        // (and the customize pad) when leaving for another mode.
+        stylesPickerOpen = false
+        customizePadOpen = false
         // Flash defaults per family, like the real Camera app:
         // video modes start with flash off, photo modes with Auto.
         if newMode.isVideoFamily != mode.isVideoFamily {
@@ -281,6 +396,11 @@ final class CameraManager: NSObject, ObservableObject {
         } else {
             session.addInput(currentInput)
             isFrontCamera.toggle()
+        }
+        // Keep the filtered preview mirrored for the front camera.
+        if let connection = videoOutput?.connection(with: .video),
+           connection.isVideoMirroringSupported {
+            connection.isVideoMirrored = isFrontCamera
         }
         session.commitConfiguration()
     }

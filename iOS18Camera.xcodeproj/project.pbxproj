@@ -11,6 +11,7 @@
 		D000000000000002 = {isa = PBXBuildFile; fileRef = C000000000000002; };
 		D000000000000003 = {isa = PBXBuildFile; fileRef = C000000000000003; };
 		D000000000000004 = {isa = PBXBuildFile; fileRef = C000000000000004; };
+		D000000000000005 = {isa = PBXBuildFile; fileRef = C000000000000005; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -18,6 +19,7 @@
 		C000000000000002 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraManager.swift; sourceTree = "<group>"; };
 		C000000000000003 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraPreviewView.swift; sourceTree = "<group>"; };
 		C000000000000004 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraView.swift; sourceTree = "<group>"; };
+		C000000000000005 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotographicStyle.swift; sourceTree = "<group>"; };
 		C000000000000007 = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		C00000000000000D = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = iOS18Camera.app; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
@@ -28,7 +30,7 @@
 
 /* Begin PBXGroup section */
 		A1B2C3D4E5F60002 = {isa = PBXGroup; children = (A1B2C3D4E5F60003, A1B2C3D4E5F60007, ); sourceTree = "<group>"; };
-		A1B2C3D4E5F60003 = {isa = PBXGroup; children = (C000000000000001, C000000000000002, C000000000000003, C000000000000004, C000000000000007, ); name = iOS18Camera; path = iOS18Camera; sourceTree = "<group>"; };
+		A1B2C3D4E5F60003 = {isa = PBXGroup; children = (C000000000000001, C000000000000002, C000000000000003, C000000000000004, C000000000000005, C000000000000007, ); name = iOS18Camera; path = iOS18Camera; sourceTree = "<group>"; };
 		A1B2C3D4E5F60007 = {isa = PBXGroup; children = (C00000000000000D, ); name = Products; sourceTree = "<group>"; };
 /* End PBXGroup section */
 
@@ -41,7 +43,7 @@
 /* End PBXProject section */
 
 /* Begin PBXSourcesBuildPhase section */
-		E000000000000001 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (D000000000000001, D000000000000002, D000000000000003, D000000000000004, ); runOnlyForDeploymentPostprocessing = 0; };
+		E000000000000001 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (D000000000000001, D000000000000002, D000000000000003, D000000000000004, D000000000000005, ); runOnlyForDeploymentPostprocessing = 0; };
 /* End PBXSourcesBuildPhase section */
 
 /* Begin XCBuildConfiguration section */

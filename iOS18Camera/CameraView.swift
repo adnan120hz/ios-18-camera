@@ -1,17 +1,23 @@
 import SwiftUI
 
-/// iOS 18 Camera UI — Phase 1.2 (matched to the real Camera app on the
-/// user's phone: distinct top-bar circle styles, single zoom indicator
-/// with a zoom dial, dotted shutter ring for Time-Lapse / Slo-Mo,
-/// video quality labels, Pano guide, Portrait lighting, per-mode
-/// controls row). Black viewfinder sized by the selected aspect ratio
-/// (4:3 letterboxed, 16:9 taller, 1:1 square). No photo/video capture
+/// iOS 18 Camera UI — Phase 1.2 + Photographic Styles (iPhone 16
+/// generation on every device: 15 styles in Undertones + Moods, live
+/// Core Image preview, tone/color pad + intensity slider).
+/// Matched to the real Camera app on the user's phone: distinct
+/// top-bar circle styles, single zoom indicator with a zoom dial,
+/// dotted shutter ring for Time-Lapse / Slo-Mo, video quality
+/// labels, Pano guide, Portrait lighting, per-mode controls row.
+/// Black viewfinder sized by the selected aspect ratio (4:3
+/// letterboxed, 16:9 taller, 1:1 square). No photo/video capture
 /// yet — the shutter animates and the video timer counts, but nothing
 /// is saved.
 struct CameraView: View {
     @StateObject private var manager = CameraManager()
     @State private var photoFlash = false
     @State private var selectedControl: ControlKind?
+    /// Centered style in the picker strip (drives the live preview
+    /// while swiping, and is scrolled to on tap / on open).
+    @State private var pickerScrollID: String?
 
     private enum ControlKind: String, CaseIterable {
         case flash, night, livePhoto, aspect, timer, styles, exposure
@@ -26,7 +32,7 @@ struct CameraView: View {
             // top/bottom, 16:9 taller, 1:1 square). The top bar and
             // bottom controls sit in the black areas.
             GeometryReader { geo in
-                CameraPreviewView(session: manager.session)
+                CameraPreviewView(session: manager.session, manager: manager)
                     .frame(
                         width: geo.size.width,
                         height: geo.size.width / manager.portraitAspect
@@ -70,6 +76,8 @@ struct CameraView: View {
                         } else if value.translation.height > 30 {
                             withAnimation(.easeInOut(duration: 0.2)) {
                                 manager.controlsExpanded = false
+                                manager.stylesPickerOpen = false
+                                manager.customizePadOpen = false
                             }
                         }
                     }
@@ -94,6 +102,14 @@ struct CameraView: View {
                 .opacity(photoFlash ? 0.85 : 0)
                 .ignoresSafeArea()
                 .allowsHitTesting(false)
+
+            // Customize tone/color pad overlay (Styles picker).
+            if manager.customizePadOpen {
+                Color.black.opacity(0.45)
+                    .ignoresSafeArea()
+                    .onTapGesture { manager.customizePadOpen = false }
+                styleCustomizePad
+            }
         }
         .onAppear { manager.start() }
         .onDisappear { manager.stop() }
@@ -136,6 +152,10 @@ struct CameraView: View {
                 Button {
                     withAnimation(.easeInOut(duration: 0.2)) {
                         manager.controlsExpanded.toggle()
+                        if !manager.controlsExpanded {
+                            manager.stylesPickerOpen = false
+                            manager.customizePadOpen = false
+                        }
                     }
                 } label: {
                     ZStack {
@@ -208,7 +228,7 @@ struct CameraView: View {
                 .multilineTextAlignment(.center)
                 .padding(.horizontal, 36)
 
-            Button { manager.showStylesOnboarding = false } label: {
+            Button { manager.dismissStylesOnboarding(openPicker: true) } label: {
                 Text("Try It")
                     .font(.system(size: 16, weight: .semibold))
                     .foregroundStyle(.black)
@@ -217,7 +237,7 @@ struct CameraView: View {
                     .background(Color.cameraYellow, in: Capsule())
             }
 
-            Button { manager.showStylesOnboarding = false } label: {
+            Button { manager.dismissStylesOnboarding(openPicker: false) } label: {
                 Text("Set Up Later")
                     .font(.system(size: 16, weight: .medium))
                     .foregroundStyle(Color.cameraYellow)
@@ -279,7 +299,12 @@ struct CameraView: View {
                 if selectedControl == .exposure {
                     exposureSlider
                 }
-            } else {
+            }
+            // The styles picker sits where the mode selector was
+            // (under the controls row when it is open).
+            if manager.stylesPickerOpen {
+                stylesPicker
+            } else if !manager.controlsExpanded {
                 modeSelector
             }
 
@@ -471,7 +496,13 @@ struct CameraView: View {
         case .styles:
             controlButtonShell(isActive: manager.stylesSelected) {
                 selectedControl = .styles
-                manager.stylesSelected.toggle()
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    manager.stylesPickerOpen.toggle()
+                    if manager.stylesPickerOpen {
+                        manager.customizePadOpen = false
+                        pickerScrollID = manager.selectedStyleID
+                    }
+                }
             } content: {
                 stylesIcon
             }
@@ -518,6 +549,199 @@ struct CameraView: View {
                 .offset(x: 3.5, y: 3)
         }
         .frame(width: 24, height: 24)
+    }
+
+    // MARK: - Photographic Styles picker (iPhone 16 generation)
+
+    /// Horizontal swipe strip of style thumbnails over the live
+    /// preview: Undertones on the left, Moods on the right. Swiping
+    /// the strip previews each style live on the viewfinder (the
+    /// centered style becomes the selected one); tapping a thumbnail
+    /// selects it too. Opened from the Styles button in the controls
+    /// row (or from the onboarding "Try It").
+    private var stylesPicker: some View {
+        VStack(spacing: 6) {
+            // Header: selected style name + group, Customize, close.
+            HStack(spacing: 8) {
+                Text(manager.selectedStyle.name)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(.white)
+                Text(manager.selectedStyle.group.rawValue)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.55))
+                Spacer()
+                Button {
+                    manager.customizePadOpen = true
+                } label: {
+                    Text("Customize")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(Color.cameraYellow)
+                }
+                .buttonStyle(.plain)
+                Button {
+                    manager.stylesPickerOpen = false
+                    manager.customizePadOpen = false
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 28, height: 28)
+                        .background(Color.white.opacity(0.15), in: Circle())
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 20)
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 12) {
+                    ForEach(PhotoStyle.all) { style in
+                        styleThumbnail(style)
+                        // Divider between the Undertones and the Moods.
+                        if style.id == "amber" {
+                            Rectangle()
+                                .fill(Color.white.opacity(0.3))
+                                .frame(width: 1, height: 56)
+                        }
+                    }
+                }
+                .scrollTargetLayout()
+                .padding(.horizontal, 20)
+            }
+            .scrollPosition(id: $pickerScrollID)
+            .scrollTargetBehavior(.viewAligned)
+            .onChange(of: pickerScrollID) { _, newID in
+                if let newID {
+                    manager.selectStyle(PhotoStyle.byID(newID))
+                }
+            }
+            .onAppear {
+                pickerScrollID = manager.selectedStyleID
+            }
+        }
+    }
+
+    /// One style thumbnail: a gradient swatch in the style's colors
+    /// with the name underneath. Selected = yellow ring + yellow name.
+    private func styleThumbnail(_ style: PhotoStyle) -> some View {
+        let isSelected = manager.selectedStyleID == style.id
+        return Button {
+            withAnimation(.easeInOut(duration: 0.2)) {
+                pickerScrollID = style.id
+                manager.selectStyle(style)
+            }
+        } label: {
+            VStack(spacing: 5) {
+                RoundedRectangle(cornerRadius: 9)
+                    .fill(
+                        LinearGradient(
+                            colors: style.swatch,
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
+                    .frame(width: 62, height: 62)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 9)
+                            .stroke(
+                                isSelected ? Color.cameraYellow : Color.white.opacity(0.25),
+                                lineWidth: isSelected ? 2.5 : 1
+                            )
+                    )
+                Text(style.name)
+                    .font(.system(size: 10, weight: isSelected ? .bold : .medium))
+                    .foregroundStyle(isSelected ? Color.cameraYellow : .white.opacity(0.85))
+                    .lineLimit(2)
+                    .multilineTextAlignment(.center)
+                    .frame(width: 66)
+            }
+        }
+        .buttonStyle(.plain)
+        .id(style.id)
+    }
+
+    // MARK: - Customize tone/color pad
+
+    /// Square tone/color pad + intensity slider + reset, over the
+    /// viewfinder. Drag vertically for Tone (up = brighter), drag
+    /// horizontally for Color (right = warmer). The live preview
+    /// updates while dragging. Tap outside (or Done) to close.
+    private var styleCustomizePad: some View {
+        VStack(spacing: 14) {
+            Text("Customize — \(manager.selectedStyle.name)")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(.white)
+
+            // 2D pad: horizontal cool -> warm, vertical dark -> light.
+            ZStack {
+                LinearGradient(
+                    colors: [
+                        Color(red: 0.45, green: 0.55, blue: 0.75),
+                        Color(red: 0.55, green: 0.55, blue: 0.55),
+                        Color(red: 0.85, green: 0.65, blue: 0.35),
+                    ],
+                    startPoint: .leading,
+                    endPoint: .trailing
+                )
+                LinearGradient(
+                    colors: [Color.white.opacity(0.35), Color.clear, Color.black.opacity(0.45)],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                // Position dot for the current tone/color.
+                Circle()
+                    .fill(Color.white)
+                    .frame(width: 22, height: 22)
+                    .shadow(color: .black.opacity(0.4), radius: 3)
+                    .position(
+                        x: (manager.styleColor + 1) / 2 * 260,
+                        y: (1 - manager.styleTone) / 2 * 260
+                    )
+            }
+            .frame(width: 260, height: 260)
+            .clipShape(RoundedRectangle(cornerRadius: 14))
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { value in
+                        manager.styleColor = min(max((value.location.x / 260) * 2 - 1, -1), 1)
+                        manager.styleTone = min(max(1 - (value.location.y / 260) * 2, -1), 1)
+                    }
+            )
+
+            // Intensity slider.
+            HStack(spacing: 12) {
+                Text("Intensity")
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.85))
+                Slider(value: $manager.styleIntensity, in: 0...1)
+                    .tint(Color.cameraYellow)
+                Text("\(Int(manager.styleIntensity * 100))%")
+                    .font(.system(size: 13, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(.white)
+                    .frame(width: 40, alignment: .trailing)
+            }
+
+            HStack {
+                Button("Reset") {
+                    manager.resetStyleAdjustments()
+                }
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(Color.cameraYellow)
+                .buttonStyle(.plain)
+                Spacer()
+                Button("Done") {
+                    manager.customizePadOpen = false
+                }
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(.black)
+                .padding(.horizontal, 18)
+                .padding(.vertical, 8)
+                .background(Color.cameraYellow, in: Capsule())
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(20)
+        .background(Color(white: 0.12), in: RoundedRectangle(cornerRadius: 18))
+        .padding(.horizontal, 28)
     }
 
     private var exposureSlider: some View {

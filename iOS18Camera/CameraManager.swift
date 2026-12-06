@@ -73,7 +73,10 @@ final class CameraManager: NSObject, ObservableObject {
     // UI state
     @Published var mode: CameraMode = .photo
     @Published var flashMode: FlashMode = .auto
-    @Published var zoom: ZoomLevel = .one
+    @Published var livePhotoOn = false
+    @Published var zoomFactor: Double = 1.0
+    @Published var showZoomDial = false
+    @Published var portraitLighting = 0
     @Published var controlsExpanded = false
     @Published var showStylesOnboarding = true
     @Published var isRecording = false
@@ -85,9 +88,33 @@ final class CameraManager: NSObject, ObservableObject {
     @Published var exposure: Double = 0
     @Published var stylesSelected = false
 
+    /// Portrait lighting effect names, in selector order.
+    static let portraitLightingNames = [
+        "NATURAL LIGHT", "STUDIO LIGHT", "CONTOUR LIGHT",
+        "STAGE LIGHT", "STAGE LIGHT MONO", "HIGH-KEY LIGHT MONO",
+    ]
+
+    private var zoomDialGeneration = 0
+
     /// Video format label for the top bar (video family only).
     var formatLabel: String {
-        mode == .sloMo ? "HD · 240" : "HD · 30"
+        switch mode {
+        case .video: return "4K · 60"
+        case .sloMo: return "HD · 240"
+        case .cinematic, .timeLapse: return "4K · 30"
+        default: return ""
+        }
+    }
+
+    /// Current zoom as shown in the zoom indicator and dial
+    /// ("0.5x", "1x", "2x", "3.1x", ...).
+    var zoomFactorString: String {
+        let f = zoomFactor
+        if abs(f - 0.5) < 0.01 { return "0.5x" }
+        if abs(f - 1) < 0.01 { return "1x" }
+        if abs(f - 2) < 0.01 { return "2x" }
+        if f < 10 { return String(format: "%.1fx", f) }
+        return "10x"
     }
 
     /// Portrait width:height of the preview for the selected aspect ratio.
@@ -136,6 +163,7 @@ final class CameraManager: NSObject, ObservableObject {
         guard !session.isRunning else { return }
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self else { return }
+            self.session.sessionPreset = .photo
             self.session.beginConfiguration()
             if self.videoInput == nil {
                 let position: AVCaptureDevice.Position = self.isFrontCamera ? .front : .back
@@ -167,19 +195,72 @@ final class CameraManager: NSObject, ObservableObject {
         if isRecording {
             toggleRecording()
         }
+        // Flash defaults per family, like the real Camera app:
+        // video modes start with flash off, photo modes with Auto.
+        if newMode.isVideoFamily != mode.isVideoFamily {
+            flashMode = newMode.isVideoFamily ? .off : .auto
+        }
         mode = newMode
     }
 
     func setZoom(_ level: ZoomLevel) {
-        zoom = level
+        setZoomFactor(level.factor)
+    }
+
+    /// Continuous zoom (0.5x–10x), applied to the device and shown on the
+    /// zoom dial, which stays visible briefly after each adjustment.
+    func setZoomFactor(_ factor: Double) {
+        zoomFactor = min(max(factor, 0.5), 10)
+        applyZoom()
+        pokeZoomDial()
+    }
+
+    /// Tap the zoom indicator: cycle 0.5x -> 1x -> 2x -> 0.5x.
+    func cycleZoom() {
+        if zoomFactor < 0.75 {
+            setZoomFactor(1.0)
+        } else if zoomFactor < 1.5 {
+            setZoomFactor(2.0)
+        } else {
+            setZoomFactor(0.5)
+        }
+    }
+
+    /// Show the zoom dial, hiding it 1.2 s after the last adjustment.
+    func pokeZoomDial() {
+        showZoomDial = true
+        zoomDialGeneration += 1
+        let generation = zoomDialGeneration
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
+            guard let self, self.zoomDialGeneration == generation else { return }
+            self.showZoomDial = false
+        }
+    }
+
+    private func applyZoom() {
         guard let device = videoInput?.device else { return }
         do {
             try device.lockForConfiguration()
-            let clamped = min(max(level.factor, device.minAvailableVideoZoomFactor), device.maxAvailableVideoZoomFactor)
-            device.videoZoomFactor = clamped
+            device.videoZoomFactor = min(
+                max(zoomFactor, device.minAvailableVideoZoomFactor),
+                device.maxAvailableVideoZoomFactor
+            )
             device.unlockForConfiguration()
         } catch {
             // Zoom unsupported on this device — state still updates.
+        }
+    }
+
+    /// Apply the exposure slider to the device (exposure target bias).
+    func applyExposure() {
+        guard let device = videoInput?.device else { return }
+        do {
+            try device.lockForConfiguration()
+            device.setExposureTargetBias(Float(exposure)) { _ in
+                device.unlockForConfiguration()
+            }
+        } catch {
+            // Exposure bias unsupported — state still updates.
         }
     }
 

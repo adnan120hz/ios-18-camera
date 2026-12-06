@@ -1,29 +1,30 @@
 import SwiftUI
 
-/// iOS 18 Camera UI — Phase 1 (refined to match the real iOS 18 Camera).
-/// Black viewfinder sized by the selected aspect ratio (4:3 letterboxed,
-/// 16:9 taller, 1:1 square), plain top-bar icons with no backgrounds,
-/// scrollable mode selector, shutter / square thumbnail / plain flip row,
-/// video timer + plain zoom text, Photographic Styles onboarding, and the
-/// expandable controls row (all 6 tools fit). No photo/video capture yet —
-/// the shutter animates and the video timer counts, but nothing is saved.
+/// iOS 18 Camera UI — Phase 1.2 (matched to the real Camera app on the
+/// user's phone: distinct top-bar circle styles, single zoom indicator
+/// with a zoom dial, dotted shutter ring for Time-Lapse / Slo-Mo,
+/// video quality labels, Pano guide, Portrait lighting, per-mode
+/// controls row). Black viewfinder sized by the selected aspect ratio
+/// (4:3 letterboxed, 16:9 taller, 1:1 square). No photo/video capture
+/// yet — the shutter animates and the video timer counts, but nothing
+/// is saved.
 struct CameraView: View {
     @StateObject private var manager = CameraManager()
     @State private var photoFlash = false
     @State private var selectedControl: ControlKind?
 
-    private enum ControlKind {
-        case flash, night, styles, aspect, exposure, timer
+    private enum ControlKind: String, CaseIterable {
+        case flash, night, livePhoto, aspect, timer, styles, exposure
     }
 
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
 
-            // Live preview, sized by the selected aspect ratio and centered
-            // vertically (4:3 letterboxed with black bars top/bottom,
-            // 16:9 taller, 1:1 square). Black if no camera permission.
-            // The top bar and bottom controls sit in the black areas.
+            // Live preview, sized by the selected aspect ratio and
+            // centered vertically (4:3 letterboxed with black bars
+            // top/bottom, 16:9 taller, 1:1 square). The top bar and
+            // bottom controls sit in the black areas.
             GeometryReader { geo in
                 CameraPreviewView(session: manager.session)
                     .frame(
@@ -32,9 +33,31 @@ struct CameraView: View {
                     )
                     .position(x: geo.size.width / 2, y: geo.size.height / 2)
                     .clipped()
+
+                // Zoom dial overlay, anchored to the preview's bottom
+                // edge, shown while the zoom is being adjusted.
+                if manager.showZoomDial {
+                    ZoomDialView(manager: manager)
+                        .frame(width: geo.size.width, height: 190)
+                        .position(
+                            x: geo.size.width / 2,
+                            y: geo.size.height / 2
+                                + (geo.size.width / manager.portraitAspect) / 2 - 95
+                        )
+                        .transition(.opacity)
+                        .animation(.easeInOut(duration: 0.2), value: manager.showZoomDial)
+                }
+
+                // Panorama guide overlay, centered on the preview.
+                if manager.mode == .pano {
+                    panoGuide
+                        .frame(width: geo.size.width)
+                        .position(x: geo.size.width / 2, y: geo.size.height / 2)
+                }
             }
             .ignoresSafeArea()
             .animation(.easeInOut(duration: 0.3), value: manager.aspectRatio)
+            .animation(.easeInOut(duration: 0.2), value: manager.showZoomDial)
             .gesture(
                 DragGesture(minimumDistance: 20, coordinateSpace: .local)
                     .onEnded { value in
@@ -53,7 +76,11 @@ struct CameraView: View {
             )
 
             VStack(spacing: 0) {
-                topBar
+                // The real Camera app hides the top bar in Pano and
+                // Time-Lapse (full-bleed viewfinder).
+                if manager.mode != .pano && manager.mode != .timeLapse {
+                    topBar
+                }
                 Spacer()
                 if manager.mode == .photo && manager.showStylesOnboarding {
                     stylesOnboarding
@@ -76,18 +103,24 @@ struct CameraView: View {
 
     private var topBar: some View {
         HStack {
-            // Left: flash (plain glyph, no background circle).
+            // Left: flash in a THIN WHITE CIRCLE OUTLINE.
             Button { manager.cycleFlash() } label: {
-                Image(systemName: manager.flashMode.iconName)
-                    .font(.system(size: 19, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 44, height: 44)
+                ZStack {
+                    Circle()
+                        .stroke(Color.white, lineWidth: 1.5)
+                        .frame(width: 36, height: 36)
+                    Image(systemName: manager.flashMode.iconName)
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(.white)
+                }
+                .frame(width: 44, height: 44)
             }
             .buttonStyle(.plain)
 
             Spacer()
 
-            // Center: chevron (photo family) or recording timer (video family).
+            // Center: chevron in a DARK FILLED circle (photo family)
+            // or the recording timer (video family).
             if manager.mode.isVideoFamily {
                 Text(manager.isRecording ? manager.recordingTimeString : "00:00:00")
                     .font(.system(size: 17, weight: .semibold, design: .monospaced))
@@ -105,38 +138,56 @@ struct CameraView: View {
                         manager.controlsExpanded.toggle()
                     }
                 } label: {
-                    // Plain chevron glyph, no background circle.
-                    Image(systemName: manager.controlsExpanded ? "chevron.down" : "chevron.up")
-                        .font(.system(size: 17, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .frame(width: 44, height: 44)
+                    ZStack {
+                        Circle()
+                            .fill(Color.white.opacity(0.18))
+                            .frame(width: 36, height: 36)
+                        Image(systemName: manager.controlsExpanded ? "chevron.down" : "chevron.up")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(manager.controlsExpanded ? Color.cameraYellow : .white)
+                    }
+                    .frame(width: 44, height: 44)
                 }
                 .buttonStyle(.plain)
             }
 
             Spacer()
 
-            // Right: Night mode + Photographic Styles (photo) or format (video).
+            // Right: Live Photo in a THIN DOTTED CIRCLE OUTLINE (photo
+            // family), depth "f" in a thin outline (Portrait), or the
+            // format label (video family).
             if manager.mode.isVideoFamily {
                 Text(manager.formatLabel)
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(.white)
                     .frame(width: 64, alignment: .trailing)
-            } else {
-                HStack(spacing: 22) {
-                    Button { manager.nightModeOn.toggle() } label: {
-                        Image(systemName: "moon")
-                            .font(.system(size: 21))
-                            .foregroundStyle(manager.nightModeOn ? Color.cameraYellow : .white)
+            } else if manager.mode == .portrait {
+                Button { /* Phase 2: depth control */ } label: {
+                    ZStack {
+                        Circle()
+                            .stroke(Color.white, lineWidth: 1.5)
+                            .frame(width: 36, height: 36)
+                        Text("f")
+                            .font(.system(size: 19, weight: .medium, design: .serif))
+                            .italic()
+                            .foregroundStyle(.white)
                     }
-                    .buttonStyle(.plain)
-                    Button { manager.stylesSelected.toggle() } label: {
-                        Image(systemName: "square.grid.2x2")
-                            .font(.system(size: 20, weight: .semibold))
-                            .foregroundStyle(Color.cameraYellow)
-                    }
-                    .buttonStyle(.plain)
+                    .frame(width: 44, height: 44)
                 }
+                .buttonStyle(.plain)
+            } else {
+                Button { manager.livePhotoOn.toggle() } label: {
+                    ZStack {
+                        Circle()
+                            .stroke(Color.white, style: StrokeStyle(lineWidth: 1.5, dash: [2, 2.5]))
+                            .frame(width: 36, height: 36)
+                        Image(systemName: manager.livePhotoOn ? "livephoto" : "livephoto.slash")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(.white)
+                    }
+                    .frame(width: 44, height: 44)
+                }
+                .buttonStyle(.plain)
             }
         }
         .padding(.horizontal, 16)
@@ -175,12 +226,52 @@ struct CameraView: View {
         .frame(maxWidth: .infinity)
     }
 
+    // MARK: - Panorama guide (Pano mode only)
+
+    private var panoGuide: some View {
+        VStack(spacing: 14) {
+            ZStack(alignment: .leading) {
+                // Yellow horizontal guide line across the viewfinder.
+                Rectangle()
+                    .fill(Color.cameraYellow)
+                    .frame(height: 2)
+                HStack(spacing: 18) {
+                    // Small thumbnail strip (mini preview of the pano so far).
+                    RoundedRectangle(cornerRadius: 4)
+                        .fill(Color(white: 0.28))
+                        .frame(width: 64, height: 96)
+                        .overlay(
+                            Image(systemName: "photo")
+                                .font(.system(size: 16))
+                                .foregroundStyle(.white.opacity(0.65))
+                        )
+                    Image(systemName: "arrow.right")
+                        .font(.system(size: 30, weight: .bold))
+                        .foregroundStyle(.white)
+                }
+                .padding(.leading, 16)
+            }
+            .frame(height: 96)
+            Text("Move iPhone continuously when taking a Panorama.")
+                .font(.system(size: 16, weight: .medium))
+                .foregroundStyle(.white)
+                .padding(.vertical, 10)
+                .frame(maxWidth: .infinity)
+                .background(Color.black.opacity(0.35))
+        }
+    }
+
     // MARK: - Bottom area
 
     private var bottomArea: some View {
         VStack(spacing: 12) {
-            if manager.mode.isVideoFamily && !manager.controlsExpanded {
-                zoomPills
+            if manager.mode == .portrait {
+                if !manager.controlsExpanded {
+                    portraitLightingRow
+                }
+            } else if !manager.showZoomDial {
+                // The zoom dial replaces the indicator while adjusting.
+                zoomIndicator
             }
 
             if manager.controlsExpanded {
@@ -204,15 +295,51 @@ struct CameraView: View {
         }
     }
 
-    // MARK: - Zoom (video family, plain text, no pill backgrounds)
+    // MARK: - Zoom indicator (single dark circle, lower viewfinder)
 
-    private var zoomPills: some View {
-        HStack(spacing: 26) {
-            ForEach(ZoomLevel.allCases, id: \.self) { level in
-                Text(level.rawValue + "x")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(manager.zoom == level ? Color.cameraYellow : .white)
-                    .onTapGesture { manager.setZoom(level) }
+    /// Tap to cycle 0.5x -> 1x -> 2x; the zoom dial appears while
+    /// adjusting. Hidden in Portrait (lighting row takes its place)
+    /// and while the dial is showing.
+    private var zoomIndicator: some View {
+        Button { manager.cycleZoom() } label: {
+            ZStack {
+                Circle()
+                    .fill(Color.black.opacity(0.45))
+                    .frame(width: 56, height: 56)
+                Text(manager.zoomFactorString)
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(.white)
+            }
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: - Portrait lighting (Portrait mode only)
+
+    private var portraitLightingRow: some View {
+        VStack(spacing: 10) {
+            Text(CameraManager.portraitLightingNames[manager.portraitLighting])
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(.black)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 5)
+                .background(Color.cameraYellow, in: RoundedRectangle(cornerRadius: 5))
+            HStack(spacing: 22) {
+                Button { manager.portraitLighting = 0 } label: {
+                    Image(systemName: "cube")
+                        .font(.system(size: 22, weight: .semibold))
+                        .foregroundStyle(manager.portraitLighting == 0 ? Color.cameraYellow : .white.opacity(0.85))
+                }
+                .buttonStyle(.plain)
+                ForEach(1..<CameraManager.portraitLightingNames.count, id: \.self) { idx in
+                    Button { manager.portraitLighting = idx } label: {
+                        Circle()
+                            .fill(manager.portraitLighting == idx ? Color.cameraYellow : Color.white.opacity(0.35))
+                            .frame(width: 13, height: 13)
+                            .overlay(Circle().stroke(Color.white.opacity(0.65), lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                }
             }
         }
     }
@@ -269,89 +396,128 @@ struct CameraView: View {
         }
     }
 
-    // MARK: - Controls row (expanded, all 6 fit the screen width)
+    // MARK: - Controls row (expanded, per-mode tool set)
+
+    /// Tools shown in the expanded controls row. Photo family gets the
+    /// full set (flash, Night mode, Live Photo, aspect, timer, Styles,
+    /// exposure); video family and Pano get flash / exposure / timer.
+    private var controlToolsForMode: [ControlKind] {
+        switch manager.mode {
+        case .photo, .portrait, .spatial:
+            return [.flash, .night, .livePhoto, .aspect, .timer, .styles, .exposure]
+        default:
+            return [.flash, .exposure, .timer]
+        }
+    }
 
     private var controlsRow: some View {
-        HStack(spacing: 12) {
-            controlButton(
-                kind: .flash,
-                icon: manager.flashMode.iconName,
-                isActive: manager.flashMode != .off
-            ) {
+        HStack(spacing: 10) {
+            Spacer(minLength: 0)
+            ForEach(controlToolsForMode, id: \.self) { kind in
+                controlToolButton(kind)
+            }
+            Spacer(minLength: 0)
+        }
+    }
+
+    @ViewBuilder
+    private func controlToolButton(_ kind: ControlKind) -> some View {
+        switch kind {
+        case .flash:
+            controlButtonShell(isActive: manager.flashMode != .off) {
                 selectedControl = .flash
                 manager.cycleFlash()
+            } content: {
+                Image(systemName: manager.flashMode.iconName)
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(manager.flashMode != .off ? Color.cameraYellow : .white)
             }
-
-            controlButton(
-                kind: .night,
-                icon: "moon",
-                isActive: manager.nightModeOn
-            ) {
+        case .night:
+            controlButtonShell(isActive: manager.nightModeOn) {
                 selectedControl = .night
                 manager.nightModeOn.toggle()
+            } content: {
+                Image(systemName: "moon")
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(manager.nightModeOn ? Color.cameraYellow : .white)
             }
-
-            controlButton(
-                kind: .styles,
-                icon: "square.grid.2x2",
-                isActive: manager.stylesSelected
-            ) {
-                selectedControl = .styles
-                manager.stylesSelected.toggle()
+        case .livePhoto:
+            controlButtonShell(isActive: manager.livePhotoOn) {
+                selectedControl = .livePhoto
+                manager.livePhotoOn.toggle()
+            } content: {
+                Image(systemName: manager.livePhotoOn ? "livephoto" : "livephoto.slash")
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(manager.livePhotoOn ? Color.cameraYellow : .white)
             }
-
-            controlButton(
-                kind: .aspect,
-                label: manager.aspectRatio,
-                isActive: false
-            ) {
+        case .aspect:
+            controlButtonShell(isActive: false) {
                 selectedControl = .aspect
                 manager.cycleAspectRatio()
+            } content: {
+                Text(manager.aspectRatio)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.white)
             }
-
-            controlButton(
-                kind: .exposure,
-                icon: "plusminus",
-                isActive: selectedControl == .exposure
-            ) {
-                selectedControl = selectedControl == .exposure ? nil : .exposure
-            }
-
-            controlButton(
-                kind: .timer,
-                icon: "timer",
-                isActive: manager.timerSeconds > 0
-            ) {
+        case .timer:
+            controlButtonShell(isActive: manager.timerSeconds > 0) {
                 selectedControl = .timer
                 manager.cycleTimer()
+            } content: {
+                Image(systemName: "timer")
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(manager.timerSeconds > 0 ? Color.cameraYellow : .white)
+            }
+        case .styles:
+            controlButtonShell(isActive: manager.stylesSelected) {
+                selectedControl = .styles
+                manager.stylesSelected.toggle()
+            } content: {
+                stylesIcon
+            }
+        case .exposure:
+            controlButtonShell(isActive: selectedControl == .exposure) {
+                selectedControl = selectedControl == .exposure ? nil : .exposure
+            } content: {
+                Image(systemName: "plusminus")
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(selectedControl == .exposure ? Color.cameraYellow : .white)
             }
         }
     }
 
-    private func controlButton(
-        kind: ControlKind,
-        icon: String? = nil,
-        label: String? = nil,
+    /// Dark filled circle shell shared by every controls-row tool (40pt,
+    /// so all 7 photo-family tools fit the screen width).
+    private func controlButtonShell<Content: View>(
         isActive: Bool,
-        action: @escaping () -> Void
+        action: @escaping () -> Void,
+        @ViewBuilder content: () -> Content
     ) -> some View {
         Button(action: action) {
             ZStack {
                 Circle()
                     .fill(Color.white.opacity(isActive ? 0.32 : 0.15))
-                    .frame(width: 44, height: 44)
-                if let label {
-                    Text(label)
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(.white)
-                } else if let icon {
-                    Image(systemName: icon)
-                        .font(.system(size: 18, weight: .semibold))
-                        .foregroundStyle(isActive ? Color.cameraYellow : .white)
-                }
+                    .frame(width: 40, height: 40)
+                content()
             }
         }
         .buttonStyle(.plain)
+    }
+
+    /// Photographic Styles icon: two overlapping circles (as in the
+    /// real Camera app's controls row).
+    private var stylesIcon: some View {
+        ZStack {
+            Circle()
+                .stroke(Color.white.opacity(0.85), lineWidth: 1.8)
+                .frame(width: 15, height: 15)
+                .offset(x: -3.5, y: -3)
+            Circle()
+                .stroke(manager.stylesSelected ? Color.cameraYellow : Color.white.opacity(0.85), lineWidth: 1.8)
+                .frame(width: 15, height: 15)
+                .offset(x: 3.5, y: 3)
+        }
+        .frame(width: 24, height: 24)
     }
 
     private var exposureSlider: some View {
@@ -368,6 +534,7 @@ struct CameraView: View {
                 .frame(width: 38, alignment: .trailing)
         }
         .padding(.horizontal, 28)
+        .onChange(of: manager.exposure) { _, _ in manager.applyExposure() }
     }
 
     // MARK: - Shutter row
@@ -392,10 +559,18 @@ struct CameraView: View {
     private var shutterButton: some View {
         Button { shutterTapped() } label: {
             ZStack {
-                Circle()
-                    .stroke(Color.white, lineWidth: 4)
-                    .frame(width: 72, height: 72)
                 if manager.mode.isVideoFamily {
+                    // Dotted white ring for Time-Lapse / Slo-Mo,
+                    // plain ring for Video / Cinematic.
+                    if manager.mode == .timeLapse || manager.mode == .sloMo {
+                        Circle()
+                            .stroke(Color.white, style: StrokeStyle(lineWidth: 3, dash: [2, 5]))
+                            .frame(width: 80, height: 80)
+                    } else {
+                        Circle()
+                            .stroke(Color.white, lineWidth: 4)
+                            .frame(width: 72, height: 72)
+                    }
                     if manager.isRecording {
                         RoundedRectangle(cornerRadius: 6)
                             .fill(Color.red)
@@ -407,6 +582,9 @@ struct CameraView: View {
                     }
                 } else {
                     Circle()
+                        .stroke(Color.white, lineWidth: 4)
+                        .frame(width: 72, height: 72)
+                    Circle()
                         .fill(Color.white)
                         .frame(width: 58, height: 58)
                 }
@@ -415,13 +593,18 @@ struct CameraView: View {
         .buttonStyle(ScaleButtonStyle())
     }
 
-    // Plain flip-camera glyph, no circle background.
+    // Flip camera in a DARK FILLED circle (bottom-right), as in the
+    // real Camera app.
     private var flipButton: some View {
         Button { manager.switchCamera() } label: {
-            Image(systemName: "arrow.triangle.2.circlepath")
-                .font(.system(size: 24))
-                .foregroundStyle(.white)
-                .frame(width: 48, height: 48)
+            ZStack {
+                Circle()
+                    .fill(Color.white.opacity(0.18))
+                    .frame(width: 48, height: 48)
+                Image(systemName: "arrow.triangle.2.circlepath")
+                    .font(.system(size: 22))
+                    .foregroundStyle(.white)
+            }
         }
         .buttonStyle(.plain)
     }
@@ -436,6 +619,124 @@ struct CameraView: View {
                 withAnimation(.easeOut(duration: 0.2)) { photoFlash = false }
             }
         }
+    }
+}
+
+// MARK: - Zoom dial
+
+/// Semicircular zoom dial over the lower viewfinder, as in the real
+/// Camera app: an arc with tick marks, the current zoom in yellow with
+/// a yellow pointer triangle, and focal-length labels (26 MM / 52 MM).
+/// Drag horizontally to adjust the zoom (0.5x–10x, log scale); the
+/// dial hides shortly after the last adjustment.
+struct ZoomDialView: View {
+    @ObservedObject var manager: CameraManager
+    @State private var dragStartFactor: Double?
+
+    private static let minLog = log2(0.5)    // -1
+    private static let maxLog = log2(10.0)   // ~3.32
+    private static let startAngle = -154.0   // degrees
+    private static let sweep = 128.0         // degrees
+
+    private func angle(for factor: Double) -> Double {
+        let clamped = min(max(factor, 0.5), 10)
+        let t = (log2(clamped) - Self.minLog) / (Self.maxLog - Self.minLog)
+        return Self.startAngle + t * Self.sweep
+    }
+
+    var body: some View {
+        Canvas { context, size in
+            let cx = size.width / 2
+            let cy = size.height + 55
+            let radius = size.height + 27
+            func point(angleDegrees: Double, r: CGFloat) -> CGPoint {
+                let a = angleDegrees * .pi / 180
+                return CGPoint(x: cx + r * CGFloat(cos(a)), y: cy + r * CGFloat(sin(a)))
+            }
+
+            // Arc.
+            var arc = Path()
+            arc.addArc(
+                center: CGPoint(x: cx, y: cy), radius: radius,
+                startAngle: .degrees(Self.startAngle),
+                endAngle: .degrees(Self.startAngle + Self.sweep),
+                clockwise: false
+            )
+            context.stroke(arc, with: .color(.white.opacity(0.9)), lineWidth: 1.5)
+
+            // Tick marks (log-spaced, quarter-octave steps).
+            var z = 0.5
+            while z <= 10.001 {
+                let a = angle(for: z)
+                let major = [0.5, 1.0, 2.0, 5.0, 10.0].contains(where: { abs($0 - z) < 0.02 })
+                let len: CGFloat = major ? 18 : 10
+                var tick = Path()
+                tick.move(to: point(angleDegrees: a, r: radius))
+                tick.addLine(to: point(angleDegrees: a, r: radius - len))
+                context.stroke(
+                    tick,
+                    with: .color(.white.opacity(major ? 0.95 : 0.65)),
+                    lineWidth: major ? 2 : 1.2
+                )
+                z *= pow(2.0, 0.25)
+            }
+
+            // Number labels (hidden when the current zoom sits on them).
+            for (value, text) in [(1.0, "1"), (2.0, "2"), (10.0, "10")] {
+                if abs(log2(value) - log2(manager.zoomFactor)) > 0.2 {
+                    context.draw(
+                        Text(text)
+                            .font(.system(size: 17, weight: .semibold))
+                            .foregroundColor(.white),
+                        at: point(angleDegrees: angle(for: value), r: radius - 34)
+                    )
+                }
+            }
+
+            // Focal-length labels.
+            for (value, text) in [(1.0, "26 MM"), (2.0, "52 MM")] {
+                context.draw(
+                    Text(text)
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundColor(.white.opacity(0.75)),
+                    at: point(angleDegrees: angle(for: value), r: radius - 56)
+                )
+            }
+
+            // Current zoom: yellow pointer triangle on the arc (tip
+            // pointing inward) + yellow value just inside it.
+            let currentAngle = angle(for: manager.zoomFactor)
+            let aRad = currentAngle * .pi / 180
+            let dir = CGPoint(x: CGFloat(cos(aRad)), y: CGFloat(sin(aRad)))
+            let side = CGPoint(x: -dir.y, y: dir.x)
+            let tip = point(angleDegrees: currentAngle, r: radius - 12)
+            let base = point(angleDegrees: currentAngle, r: radius)
+            var tri = Path()
+            tri.move(to: tip)
+            tri.addLine(to: CGPoint(x: base.x + side.x * 7, y: base.y + side.y * 7))
+            tri.addLine(to: CGPoint(x: base.x - side.x * 7, y: base.y - side.y * 7))
+            tri.closeSubpath()
+            context.fill(tri, with: .color(Color.cameraYellow))
+            context.draw(
+                Text(manager.zoomFactorString)
+                    .font(.system(size: 20, weight: .bold))
+                    .foregroundColor(Color.cameraYellow),
+                at: point(angleDegrees: currentAngle, r: radius - 34)
+            )
+        }
+        .gesture(
+            DragGesture(minimumDistance: 4)
+                .onChanged { value in
+                    if dragStartFactor == nil { dragStartFactor = manager.zoomFactor }
+                    let start = dragStartFactor ?? 1
+                    let newLog = log2(start) + Double(value.translation.width) / 180.0
+                    manager.setZoomFactor(pow(2.0, newLog))
+                }
+                .onEnded { _ in
+                    dragStartFactor = nil
+                    manager.pokeZoomDial()
+                }
+        )
     }
 }
 

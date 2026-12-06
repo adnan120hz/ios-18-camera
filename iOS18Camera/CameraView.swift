@@ -130,6 +130,22 @@ struct CameraView: View {
                     // black in box modes.
                     .padding(.bottom, bottomLift(for: geo.size, previewRect: rect))
             }
+            // ROOT CAUSE of the misplaced stack (measured on device):
+            // a VStack with a Spacer inside a ZStack sizes to its
+            // content instead of filling the screen — the stack sat
+            // ~110 pt too high in Photo (mode row 568-584 pt, shutter
+            // center ~611 pt, instead of 651-668 / 723.5 pt) and the
+            // mode + shutter rows fell off-screen in Video (only the
+            // zoom pills visible). The bottomLift padding only shifts
+            // the stack inside that already-short, centered VStack,
+            // so it can never land at the reference positions.
+            // Pinning the VStack to the GeometryReader size makes the
+            // Spacer expand fully: top bar at y 0, stack bottom at
+            // 763 pt (Photo) / ~762 pt (Video), mode center ~661 pt,
+            // shutter center ~723.5 pt — the measured reference
+            // positions in every mode. The preview rect is untouched
+            // (it is already positioned absolutely from geo.size).
+            .frame(width: geo.size.width, height: geo.size.height)
 
             // Photographic Styles onboarding (Photo mode, once).
             if manager.mode == .photo && manager.showStylesOnboarding {
@@ -144,6 +160,10 @@ struct CameraView: View {
                 .ignoresSafeArea()
                 .allowsHitTesting(false)
         }
+        // Pin the whole screen to the GeometryReader size too — the
+        // ZStack must not size itself to a subset of the screen
+        // (same root cause as the VStack frame above).
+        .frame(width: geo.size.width, height: geo.size.height)
     }
 
     /// Extra bottom padding for bottomControls: lifts the stack so
@@ -292,18 +312,23 @@ struct CameraView: View {
             } else {
                 HStack {
                     // Left: flash in a THIN WHITE CIRCLE OUTLINE.
-                    Button { manager.cycleFlash() } label: {
-                        ZStack {
-                            Circle()
-                                .stroke(Color.white, lineWidth: 1.5)
-                                .frame(width: 36, height: 36)
-                            Image(systemName: manager.flashMode.iconName)
-                                .font(.system(size: 16, weight: .semibold))
-                                .foregroundStyle(.white)
+                    // Hidden when this camera has neither a flash nor
+                    // a torch (front camera) — a dead control is
+                    // worse than no control.
+                    if manager.flashAvailable || manager.torchAvailable {
+                        Button { manager.cycleFlash() } label: {
+                            ZStack {
+                                Circle()
+                                    .stroke(Color.white, lineWidth: 1.5)
+                                    .frame(width: 36, height: 36)
+                                Image(systemName: manager.flashMode.iconName)
+                                    .font(.system(size: 16, weight: .semibold))
+                                    .foregroundStyle(.white)
+                            }
+                            .frame(width: 44, height: 44)
                         }
-                        .frame(width: 44, height: 44)
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
 
                     // Action Mode (running man) next to the flash,
                     // Video mode only, when the device supports it.
@@ -439,6 +464,9 @@ struct CameraView: View {
                     .foregroundStyle(.white)
                     .frame(width: 72, alignment: .trailing)
             }
+            // A Menu label renders with a dark capsule background by
+            // default — the real app shows plain white text, no pill.
+            .buttonStyle(.plain)
         }
     }
 
@@ -688,16 +716,23 @@ struct CameraView: View {
     /// crashed the app on the shutter). Video mode gets flash /
     /// exposure / Action Mode instead.
     private var controlToolsForMode: [ControlKind] {
+        let tools: [ControlKind]
         switch manager.mode {
         case .photo, .portrait, .spatial:
-            return [.flash, .styles, .aspect, .exposure, .timer]
+            tools = [.flash, .styles, .aspect, .exposure, .timer]
         case .video:
-            return manager.actionModeSupported ? [.flash, .exposure, .actionMode] : [.flash, .exposure]
+            tools = manager.actionModeSupported ? [.flash, .exposure, .actionMode] : [.flash, .exposure]
         case .sloMo, .cinematic, .pano:
-            return [.flash, .exposure]
+            tools = [.flash, .exposure]
         case .timeLapse:
-            return [.exposure]
+            tools = [.exposure]
         }
+        // No flash on this camera (front camera has no LED) — drop
+        // the button instead of showing a dead control.
+        if !manager.flashAvailable && !manager.torchAvailable {
+            return tools.filter { $0 != .flash }
+        }
+        return tools
     }
 
     private var controlsRow: some View {
@@ -1156,8 +1191,13 @@ private struct ZoomPillButton: View {
                 .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(isActive ? Color.cameraYellow : .white)
                 .frame(width: 48, height: 48)
+                // The circle must be a visible dark gray: black at
+                // 45% over the black background is invisible, so the
+                // pills read as bare text. White 0.28 reads as the
+                // real app's dark pill circle against black and
+                // against the preview alike.
                 .background(
-                    Circle().fill(Color.black.opacity(0.45))
+                    Circle().fill(Color(white: 0.28))
                 )
         }
         .buttonStyle(.plain)

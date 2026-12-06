@@ -76,6 +76,15 @@ enum FlashMode: String, CaseIterable {
         case .on: return .off
         }
     }
+
+    /// The AVCapturePhotoSettings flash mode for this setting.
+    var avCaptureMode: AVCapturePhotoSettings.FlashMode {
+        switch self {
+        case .off: return .off
+        case .auto: return .auto
+        case .on: return .on
+        }
+    }
 }
 
 // MARK: - Formats (real, changeable — never hardcoded labels)
@@ -124,6 +133,13 @@ final class CameraManager: NSObject, ObservableObject {
     // UI state
     @Published var mode: CameraMode = .photo
     @Published var flashMode: FlashMode = .auto
+    /// True when the current camera has an LED flash (photo) / a
+    /// torch (video light). The front camera has neither, so the
+    /// flash control hides there instead of faking it.
+    @Published var flashAvailable = false
+    @Published var torchAvailable = false
+    /// True while the video light (torch) is on (video family only).
+    @Published var torchOn = false
     // Live Photo is OFF and has no toggle: this session also holds
     // an AVCaptureMovieFileOutput, so AVCapturePhotoOutput reports
     // isLivePhotoCaptureSupported == NO, and setting
@@ -572,6 +588,14 @@ final class CameraManager: NSObject, ObservableObject {
         } else {
             settings = AVCapturePhotoSettings(format: [AVVideoCodecKey: AVVideoCodecType.jpeg])
         }
+        // Flash: apply the selected mode to this capture, guarded by
+        // what the current device actually supports. (The flash used
+        // to be UI-only state — the setting was never handed to the
+        // photo output, so the flash never fired.)
+        if let device = videoInput?.device, device.isFlashAvailable,
+           photoOutput.supportedFlashModes.contains(flashMode.avCaptureMode) {
+            settings.flashMode = flashMode.avCaptureMode
+        }
         photoOutput.capturePhoto(with: settings, delegate: self)
     }
 
@@ -777,6 +801,7 @@ final class CameraManager: NSObject, ObservableObject {
                 self.backZoomPillsCache = self.computeBackZoomPills()
                 self.recomputeZoomPills()
                 self.updateActionModeSupport()
+                self.updateFlashAvailability()
                 self.applyModeFormat()
                 self.refreshLastPhotoThumbnail()
             }
@@ -784,6 +809,7 @@ final class CameraManager: NSObject, ObservableObject {
     }
 
     func stop() {
+        setTorch(false)
         if isRecording {
             movieFileOutput?.stopRecording()
             isRecording = false
@@ -1070,6 +1096,9 @@ final class CameraManager: NSObject, ObservableObject {
         if isRecording {
             toggleRecording()
         }
+        // The video light belongs to the mode it was turned on in —
+        // never carry it into another mode.
+        setTorch(false)
         // The styles picker belongs to the photo family; close it
         // (and the customize pad) when leaving for another mode.
         stylesPickerOpen = false
@@ -1088,9 +1117,21 @@ final class CameraManager: NSObject, ObservableObject {
 
     /// Zoom pills for the back camera, from the device's real lenses:
     /// 0.5x when an ultra-wide lens exists, 1x, then one pill per
-    /// telephoto switch-over factor (2x / 2.5x / 3x / 5x ...). A single
-    /// wide camera with a 48MP sensor (iPhone 16e) gets a 2x sensor-crop
-    /// pill. No hardcoded model list.
+    /// telephoto switch-over factor (2x / 2.5x / 3x / 5x ...), plus a
+    /// 2x pill on a 48MP Main sensor (a centre crop, not a lens).
+    /// A single wide camera with a 48MP sensor (iPhone 16e) gets a
+    /// 2x sensor-crop pill. No hardcoded model list.
+    ///
+    /// Two traps, both fixed here:
+    /// - virtualDeviceSwitchOverVideoZoomFactors on a 12MP dual-wide
+    ///   device ALSO reports 2.0 (a digital-zoom switch-over), which
+    ///   is not a lens — the real Camera app shows no 2x pill on
+    ///   iPhone 14 (0.5x, 1x only). So switch-over factors above 1x
+    ///   count only when a real telephoto lens exists.
+    /// - The 2x sensor-crop pill is a 48MP-sensor feature, not a
+    ///   single-camera feature: iPhone 15/16 non-Pro (dual, 48MP)
+    ///   and 14 Pro and later Pro (triple, 48MP) show it too, while
+    ///   12MP phones never do.
     private var backZoomPillsCache: [Double] = [0.5, 1.0]
 
     private func computeBackZoomPills() -> [Double] {
@@ -1104,10 +1145,16 @@ final class CameraManager: NSObject, ObservableObject {
         let devices = discovery.devices
         let hasUltraWide = devices.contains { $0.deviceType == .builtInUltraWideCamera }
             || devices.contains { $0.deviceType == .builtInTripleCamera || $0.deviceType == .builtInDualWideCamera }
+        // A triple camera always carries a telephoto lens; otherwise
+        // look for a standalone telephoto device.
+        let hasTelephoto = devices.contains { $0.deviceType == .builtInTripleCamera }
+            || devices.contains { $0.deviceType == .builtInTelephotoCamera }
         var pills: [Double] = []
         if hasUltraWide { pills.append(0.5) }
         pills.append(1.0)
-        if let input = backInputDevice {
+        // Optical telephoto pills — only when a real telephoto lens
+        // exists (its switch-over factors are the lens factors).
+        if hasTelephoto, let input = backInputDevice {
             for factor in input.virtualDeviceSwitchOverVideoZoomFactors {
                 let value = factor.doubleValue
                 if value > 1.0, !pills.contains(where: { abs($0 - value) < 0.01 }) {
@@ -1115,9 +1162,14 @@ final class CameraManager: NSObject, ObservableObject {
                 }
             }
         }
-        if pills == [1.0],
-           let wide = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back),
-           wide.activeFormat.supportedMaxPhotoDimensions.contains(where: { $0.width >= 7000 }) {
+        // 2x sensor-crop pill — only on a 48MP Main sensor (any of
+        // the wide camera's formats reporting a >= 7000 px wide max
+        // photo dimension). 12MP Main tops out at 4032 px wide.
+        if let wide = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back),
+           wide.formats.contains(where: {
+               $0.supportedMaxPhotoDimensions.contains(where: { $0.width >= 7000 })
+           }),
+           !pills.contains(where: { abs($0 - 2.0) < 0.01 }) {
             pills.append(2.0)
         }
         return pills.sorted()
@@ -1209,6 +1261,9 @@ final class CameraManager: NSObject, ObservableObject {
         // Never flip mid-recording: swapping the input while the
         // movie output is recording corrupts the recording.
         guard !isRecording else { return }
+        // The torch lives on the old device — turn it off before the
+        // swap (the new device starts with the light off).
+        setTorch(false)
         isFrontCamera.toggle()
         guard let currentInput = videoInput else { return }
         let newPosition: AVCaptureDevice.Position = isFrontCamera ? .front : .back
@@ -1247,6 +1302,7 @@ final class CameraManager: NSObject, ObservableObject {
                 self.applyModeFormat()
                 self.recomputeZoomPills()
                 self.updateActionModeSupport()
+                self.updateFlashAvailability()
             }
         }
     }
@@ -1263,6 +1319,8 @@ final class CameraManager: NSObject, ObservableObject {
             isRecording = false
             recordingTimer?.invalidate()
             recordingTimer = nil
+            // The video light goes off with the recording.
+            setTorch(false)
             return
         }
         guard let movieOutput = movieFileOutput else { return }
@@ -1278,8 +1336,52 @@ final class CameraManager: NSObject, ObservableObject {
 
     // MARK: Control cycling
 
+    /// Flash button: in the photo family it cycles Auto -> On -> Off
+    /// (applied to the next photo capture); in the video family it is
+    /// the video light — it toggles the device torch. flashMode tracks
+    /// the torch so the button icon follows it.
     func cycleFlash() {
-        flashMode = flashMode.next()
+        if mode.isVideoFamily {
+            let on = !torchOn
+            setTorch(on)
+            flashMode = on ? .on : .off
+        } else {
+            flashMode = flashMode.next()
+        }
+    }
+
+    /// Video light: the device torch, on/off. Guarded by capability;
+    /// a failed set leaves torchOn false (never faked). Turning the
+    /// torch off is also safe when it was never on.
+    func setTorch(_ on: Bool) {
+        guard let device = videoInput?.device, device.isTorchAvailable else {
+            torchOn = false
+            return
+        }
+        do {
+            try device.lockForConfiguration()
+            if on {
+                try device.setTorchModeOn(level: 1.0)
+            } else {
+                device.torchMode = .off
+            }
+            device.unlockForConfiguration()
+            torchOn = on
+        } catch {
+            torchOn = false
+        }
+    }
+
+    /// Refresh flash/torch availability for the current video device
+    /// (call on the main thread after the input changes).
+    private func updateFlashAvailability() {
+        guard let device = videoInput?.device else {
+            flashAvailable = false
+            torchAvailable = false
+            return
+        }
+        flashAvailable = device.isFlashAvailable
+        torchAvailable = device.isTorchAvailable
     }
 
     func setAspectRatio(_ ratio: String) {

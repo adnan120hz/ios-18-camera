@@ -90,6 +90,17 @@ final class CameraManager: NSObject, ObservableObject {
         mode == .sloMo ? "HD · 240" : "HD · 30"
     }
 
+    /// Portrait width:height of the preview for the selected aspect ratio.
+    /// 4:3 -> 3:4, 16:9 -> 9:16, 1:1 -> 1:1. The preview is sized by this
+    /// (letterboxed for 4:3 and 1:1, taller for 16:9), not full-screen.
+    var portraitAspect: CGFloat {
+        switch aspectRatio {
+        case "16:9": return 9.0 / 16.0
+        case "1:1": return 1.0
+        default: return 3.0 / 4.0
+        }
+    }
+
     var recordingTimeString: String {
         let total = Int(recordingElapsed)
         let h = total / 3600

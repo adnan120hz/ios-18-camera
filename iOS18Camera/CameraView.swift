@@ -1,11 +1,12 @@
 import SwiftUI
 
-/// iOS 18 Camera UI — Phase 1.
-/// Matches the reference videos: black viewfinder, top bar, scrollable mode
-/// selector, shutter / thumbnail / flip row, video timer + zoom pills,
-/// Photographic Styles onboarding, and the expandable controls row.
-/// No photo/video capture yet — the shutter animates and the video timer
-/// counts, but nothing is saved.
+/// iOS 18 Camera UI — Phase 1 (refined to match the real iOS 18 Camera).
+/// Black viewfinder sized by the selected aspect ratio (4:3 letterboxed,
+/// 16:9 taller, 1:1 square), plain top-bar icons with no backgrounds,
+/// scrollable mode selector, shutter / square thumbnail / plain flip row,
+/// video timer + plain zoom text, Photographic Styles onboarding, and the
+/// expandable controls row (all 6 tools fit). No photo/video capture yet —
+/// the shutter animates and the video timer counts, but nothing is saved.
 struct CameraView: View {
     @StateObject private var manager = CameraManager()
     @State private var photoFlash = false
@@ -19,25 +20,37 @@ struct CameraView: View {
         ZStack {
             Color.black.ignoresSafeArea()
 
-            // Live preview (black if no camera permission / no input).
-            CameraPreviewView(session: manager.session)
-                .ignoresSafeArea()
-                .gesture(
-                    DragGesture(minimumDistance: 20, coordinateSpace: .local)
-                        .onEnded { value in
-                            // Swipe up on the viewfinder opens the controls
-                            // menu, swipe down closes it — like iOS Camera.
-                            if value.translation.height < -30 {
-                                withAnimation(.easeInOut(duration: 0.2)) {
-                                    manager.controlsExpanded = true
-                                }
-                            } else if value.translation.height > 30 {
-                                withAnimation(.easeInOut(duration: 0.2)) {
-                                    manager.controlsExpanded = false
-                                }
+            // Live preview, sized by the selected aspect ratio and centered
+            // vertically (4:3 letterboxed with black bars top/bottom,
+            // 16:9 taller, 1:1 square). Black if no camera permission.
+            // The top bar and bottom controls sit in the black areas.
+            GeometryReader { geo in
+                CameraPreviewView(session: manager.session)
+                    .frame(
+                        width: geo.size.width,
+                        height: geo.size.width / manager.portraitAspect
+                    )
+                    .position(x: geo.size.width / 2, y: geo.size.height / 2)
+                    .clipped()
+            }
+            .ignoresSafeArea()
+            .animation(.easeInOut(duration: 0.3), value: manager.aspectRatio)
+            .gesture(
+                DragGesture(minimumDistance: 20, coordinateSpace: .local)
+                    .onEnded { value in
+                        // Swipe up on the viewfinder opens the controls
+                        // menu, swipe down closes it — like iOS Camera.
+                        if value.translation.height < -30 {
+                            withAnimation(.easeInOut(duration: 0.2)) {
+                                manager.controlsExpanded = true
+                            }
+                        } else if value.translation.height > 30 {
+                            withAnimation(.easeInOut(duration: 0.2)) {
+                                manager.controlsExpanded = false
                             }
                         }
-                )
+                    }
+            )
 
             VStack(spacing: 0) {
                 topBar
@@ -63,13 +76,14 @@ struct CameraView: View {
 
     private var topBar: some View {
         HStack {
-            // Left: flash.
+            // Left: flash (plain glyph, no background circle).
             Button { manager.cycleFlash() } label: {
                 Image(systemName: manager.flashMode.iconName)
                     .font(.system(size: 19, weight: .semibold))
                     .foregroundStyle(.white)
                     .frame(width: 44, height: 44)
             }
+            .buttonStyle(.plain)
 
             Spacer()
 
@@ -91,12 +105,13 @@ struct CameraView: View {
                         manager.controlsExpanded.toggle()
                     }
                 } label: {
+                    // Plain chevron glyph, no background circle.
                     Image(systemName: manager.controlsExpanded ? "chevron.down" : "chevron.up")
                         .font(.system(size: 17, weight: .semibold))
                         .foregroundStyle(.white)
                         .frame(width: 44, height: 44)
-                        .background(Color.white.opacity(0.18), in: Circle())
                 }
+                .buttonStyle(.plain)
             }
 
             Spacer()
@@ -114,11 +129,13 @@ struct CameraView: View {
                             .font(.system(size: 21))
                             .foregroundStyle(manager.nightModeOn ? Color.cameraYellow : .white)
                     }
+                    .buttonStyle(.plain)
                     Button { manager.stylesSelected.toggle() } label: {
                         Image(systemName: "square.grid.2x2")
                             .font(.system(size: 20, weight: .semibold))
                             .foregroundStyle(Color.cameraYellow)
                     }
+                    .buttonStyle(.plain)
                 }
             }
         }
@@ -187,7 +204,7 @@ struct CameraView: View {
         }
     }
 
-    // MARK: - Zoom pills (video family)
+    // MARK: - Zoom (video family, plain text, no pill backgrounds)
 
     private var zoomPills: some View {
         HStack(spacing: 26) {
@@ -195,12 +212,6 @@ struct CameraView: View {
                 Text(level.rawValue + "x")
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(manager.zoom == level ? Color.cameraYellow : .white)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 4)
-                    .background(
-                        manager.zoom == level ? Color.white.opacity(0.18) : Color.clear,
-                        in: Capsule()
-                    )
                     .onTapGesture { manager.setZoom(level) }
             }
         }
@@ -258,10 +269,10 @@ struct CameraView: View {
         }
     }
 
-    // MARK: - Controls row (expanded)
+    // MARK: - Controls row (expanded, all 6 fit the screen width)
 
     private var controlsRow: some View {
-        HStack(spacing: 16) {
+        HStack(spacing: 12) {
             controlButton(
                 kind: .flash,
                 icon: manager.flashMode.iconName,
@@ -328,18 +339,19 @@ struct CameraView: View {
             ZStack {
                 Circle()
                     .fill(Color.white.opacity(isActive ? 0.32 : 0.15))
-                    .frame(width: 48, height: 48)
+                    .frame(width: 44, height: 44)
                 if let label {
                     Text(label)
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(.white)
                 } else if let icon {
                     Image(systemName: icon)
-                        .font(.system(size: 19, weight: .semibold))
+                        .font(.system(size: 18, weight: .semibold))
                         .foregroundStyle(isActive ? Color.cameraYellow : .white)
                 }
             }
         }
+        .buttonStyle(.plain)
     }
 
     private var exposureSlider: some View {
@@ -360,11 +372,12 @@ struct CameraView: View {
 
     // MARK: - Shutter row
 
+    // Square last-photo thumbnail (slightly rounded corners), not a circle.
     private var thumbnailButton: some View {
         Button {
             // Phase 2: open the photo library.
         } label: {
-            RoundedRectangle(cornerRadius: 6)
+            RoundedRectangle(cornerRadius: 5)
                 .fill(Color(white: 0.28))
                 .frame(width: 44, height: 44)
                 .overlay(
@@ -373,6 +386,7 @@ struct CameraView: View {
                         .foregroundStyle(.white.opacity(0.65))
                 )
         }
+        .buttonStyle(.plain)
     }
 
     private var shutterButton: some View {
@@ -401,13 +415,15 @@ struct CameraView: View {
         .buttonStyle(ScaleButtonStyle())
     }
 
+    // Plain flip-camera glyph, no circle background.
     private var flipButton: some View {
         Button { manager.switchCamera() } label: {
-            Image(systemName: "arrow.triangle.2.circlepath.camera")
+            Image(systemName: "arrow.triangle.2.circlepath")
                 .font(.system(size: 24))
                 .foregroundStyle(.white)
                 .frame(width: 48, height: 48)
         }
+        .buttonStyle(.plain)
     }
 
     private func shutterTapped() {

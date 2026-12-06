@@ -112,12 +112,12 @@ struct CameraView: View {
                     Button { manager.nightModeOn.toggle() } label: {
                         Image(systemName: "moon")
                             .font(.system(size: 21))
-                            .foregroundStyle(manager.nightModeOn ? .cameraYellow : .white)
+                            .foregroundStyle(manager.nightModeOn ? Color.cameraYellow : .white)
                     }
                     Button { manager.stylesSelected.toggle() } label: {
                         Image(systemName: "square.grid.2x2")
                             .font(.system(size: 20, weight: .semibold))
-                            .foregroundStyle(.cameraYellow)
+                            .foregroundStyle(Color.cameraYellow)
                     }
                 }
             }
@@ -152,7 +152,7 @@ struct CameraView: View {
             Button { manager.showStylesOnboarding = false } label: {
                 Text("Set Up Later")
                     .font(.system(size: 16, weight: .medium))
-                    .foregroundStyle(.cameraYellow)
+                    .foregroundStyle(Color.cameraYellow)
             }
         }
         .frame(maxWidth: .infinity)
@@ -194,7 +194,7 @@ struct CameraView: View {
             ForEach(ZoomLevel.allCases, id: \.self) { level in
                 Text(level.rawValue + "x")
                     .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(manager.zoom == level ? .cameraYellow : .white)
+                    .foregroundStyle(manager.zoom == level ? Color.cameraYellow : .white)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 4)
                     .background(
@@ -336,7 +336,7 @@ struct CameraView: View {
                 } else if let icon {
                     Image(systemName: icon)
                         .font(.system(size: 19, weight: .semibold))
-                        .foregroundStyle(isActive ? .cameraYellow : .white)
+                        .foregroundStyle(isActive ? Color.cameraYellow : .white)
                 }
             }
         }
@@ -347,7 +347,7 @@ struct CameraView: View {
             Image(systemName: "sun.min.fill")
                 .foregroundStyle(.white.opacity(0.7))
             Slider(value: $manager.exposure, in: -2...2, step: 0.1)
-                .tint(.cameraYellow)
+                .tint(Color.cameraYellow)
             Image(systemName: "sun.max.fill")
                 .foregroundStyle(.white.opacity(0.7))
             Text(String(format: "%+.1f", manager.exposure))

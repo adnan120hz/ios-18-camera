@@ -281,15 +281,14 @@ struct CameraView: View {
                         .buttonStyle(.plain)
                     }
 
-                    // Macro flower, while the camera is in macro mode.
+                    // Macro flower indicator, while the camera is in
+                    // macro mode. (No public API can toggle macro, so
+                    // this is an indicator only, not a button.)
                     if manager.macroActive && manager.mode.isPhotoFamily {
-                        Button { manager.setMacroEnabled(false) } label: {
-                            Image(systemName: "flower")
-                                .font(.system(size: 18, weight: .semibold))
-                                .foregroundStyle(Color.cameraYellow)
-                                .frame(width: 44, height: 44)
-                        }
-                        .buttonStyle(.plain)
+                        Image(systemName: "flower")
+                            .font(.system(size: 18, weight: .semibold))
+                            .foregroundStyle(Color.cameraYellow)
+                            .frame(width: 44, height: 44)
                     }
 
                     Spacer()

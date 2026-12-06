@@ -135,8 +135,7 @@ struct CameraPreviewView: UIViewRepresentable {
             // so it costs almost nothing.
             frameCounter += 1
             if frameCounter % 15 == 0,
-               manager.styleThumbnails.isActive,
-               let context {
+               manager.styleThumbnails.isActive {
                 let s = min(1.0, 160.0 / max(sourceImage.extent.width, 1))
                 let small = sourceImage.transformed(by: CGAffineTransform(scaleX: s, y: s))
                 if let cg = context.createCGImage(small, from: small.extent) {

@@ -70,11 +70,20 @@ struct VideoFormatChoice: Identifiable, Hashable {
 
 /// One selectable photo size, from the device's own
 /// supportedMaxPhotoDimensions (12 MP on iPhone 14, up to 48 MP on
-/// the 15/16 Pro wide camera).
+/// the 15/16 Pro wide camera). Hashable by id only — CMVideoDimensions
+/// (a C struct) does not conform to Hashable.
 struct PhotoFormatChoice: Identifiable, Hashable {
     let id: String
     let label: String
     let dimensions: CMVideoDimensions
+
+    static func == (lhs: PhotoFormatChoice, rhs: PhotoFormatChoice) -> Bool {
+        lhs.id == rhs.id
+    }
+
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(id)
+    }
 }
 
 // MARK: - Manager
@@ -549,24 +558,19 @@ final class CameraManager: NSObject, ObservableObject {
     private weak var macroObservedDevice: AVCaptureDevice?
 
     /// Enable automatic macro switching on the given device and watch
-    /// its live macro state. The isMacroMode key is only observed when
-    /// the device actually has it — otherwise the icon simply never
-    /// appears (never faked).
+    /// its live macro state. There is NO public API to enable or
+    /// disable automatic macro switching (the Auto Macro toggle lives
+    /// in the system Camera app / Settings, not in AVFoundation) —
+    /// the virtual device switches to the ultra-wide lens for macro
+    /// on its own. So this only OBSERVES the live macro state,
+    /// guarded so the flower icon appears only when the device
+    /// actually reports it (never faked).
     private func setupMacro(for device: AVCaptureDevice) {
         if let old = macroObservedDevice {
             old.removeObserver(self, forKeyPath: "isMacroMode")
             macroObservedDevice = nil
         }
         macroActive = false
-        do {
-            try device.lockForConfiguration()
-            if device.isAutoMacroEnabled == false {
-                device.isAutoMacroEnabled = true
-            }
-            device.unlockForConfiguration()
-        } catch {
-            // Auto-macro unsupported on this device.
-        }
         guard device.responds(to: NSSelectorFromString("isMacroMode")) else { return }
         device.addObserver(self, forKeyPath: "isMacroMode", options: [.new], context: nil)
         macroObservedDevice = device
@@ -584,21 +588,6 @@ final class CameraManager: NSObject, ObservableObject {
         } else {
             super.observeValue(forKeyPath: keyPath, of: object, change: change, context: context)
         }
-    }
-
-    /// The flower button turns automatic macro off (tapping it again
-    /// in the real app re-enables it — here it just turns it off and
-    /// the icon hides).
-    func setMacroEnabled(_ enabled: Bool) {
-        guard let device = videoInput?.device else { return }
-        do {
-            try device.lockForConfiguration()
-            device.isAutoMacroEnabled = enabled
-            device.unlockForConfiguration()
-        } catch {
-            // Auto-macro unsupported — state still updates.
-        }
-        if !enabled { macroActive = false }
     }
 
     // Capture session (live preview + photo/video capture)
@@ -1024,13 +1013,29 @@ final class CameraManager: NSObject, ObservableObject {
             device.activeVideoMinFrameDuration = duration
             device.activeVideoMaxFrameDuration = duration
             if actionMode && mode == .video && format.isVideoStabilizationModeSupported(.cinematicExtended) {
-                device.activeVideoStabilizationMode = .cinematicExtended
+                setStabilizationMode(.cinematicExtended, supportedBy: format)
             } else if format.isVideoStabilizationModeSupported(.auto) {
-                device.activeVideoStabilizationMode = .auto
+                setStabilizationMode(.auto, supportedBy: format)
             }
             device.unlockForConfiguration()
         } catch {
             // Format switch unsupported — the preset still applies.
+        }
+    }
+
+    /// Set the stabilization mode on the preview + recording
+    /// connections. Stabilization lives on AVCaptureConnection, not
+    /// on the device — setting it on the device does not compile.
+    private func setStabilizationMode(
+        _ mode: AVCaptureVideoStabilizationMode,
+        supportedBy format: AVCaptureDevice.Format
+    ) {
+        guard format.isVideoStabilizationModeSupported(mode) else { return }
+        if let connection = videoOutput?.connection(with: .video) {
+            connection.preferredVideoStabilizationMode = mode
+        }
+        if let connection = movieFileOutput?.connection(with: .video) {
+            connection.preferredVideoStabilizationMode = mode
         }
     }
 

@@ -81,7 +81,9 @@ final class CameraManager: NSObject, ObservableObject {
     @Published var showStylesOnboarding = !UserDefaults.standard.bool(forKey: "stylesOnboardingSeen")
     @Published var isRecording = false
     @Published var recordingElapsed: TimeInterval = 0
-    @Published var isFrontCamera = false
+    @Published var isFrontCamera = false {
+        didSet { publishFilterSnapshot() }
+    }
     @Published var aspectRatio = "4:3"
     @Published var nightModeOn = false
     @Published var timerSeconds = 0 // 0 = Off, otherwise 3 / 5 / 10
@@ -91,18 +93,30 @@ final class CameraManager: NSObject, ObservableObject {
 
     /// Selected style id, persisted across launches.
     @Published var selectedStyleID: String = UserDefaults.standard.string(forKey: "photoStyleID") ?? PhotoStyle.standard.id {
-        didSet { UserDefaults.standard.set(selectedStyleID, forKey: "photoStyleID") }
+        didSet {
+            UserDefaults.standard.set(selectedStyleID, forKey: "photoStyleID")
+            publishFilterSnapshot()
+        }
     }
     /// Customize pad: tone (vertical, -1...1) and color (horizontal, -1...1).
     @Published var styleTone: Double = UserDefaults.standard.double(forKey: "photoStyleTone") {
-        didSet { UserDefaults.standard.set(styleTone, forKey: "photoStyleTone") }
+        didSet {
+            UserDefaults.standard.set(styleTone, forKey: "photoStyleTone")
+            publishFilterSnapshot()
+        }
     }
     @Published var styleColor: Double = UserDefaults.standard.double(forKey: "photoStyleColor") {
-        didSet { UserDefaults.standard.set(styleColor, forKey: "photoStyleColor") }
+        didSet {
+            UserDefaults.standard.set(styleColor, forKey: "photoStyleColor")
+            publishFilterSnapshot()
+        }
     }
     /// Intensity slider (0...1, default 1 = full style effect).
     @Published var styleIntensity: Double = (UserDefaults.standard.object(forKey: "photoStyleIntensity") as? Double) ?? 1.0 {
-        didSet { UserDefaults.standard.set(styleIntensity, forKey: "photoStyleIntensity") }
+        didSet {
+            UserDefaults.standard.set(styleIntensity, forKey: "photoStyleIntensity")
+            publishFilterSnapshot()
+        }
     }
     /// Styles picker strip open (replaces the mode selector).
     @Published var stylesPickerOpen = false
@@ -117,13 +131,50 @@ final class CameraManager: NSObject, ObservableObject {
 
     /// Resolved style parameters for the live preview, from the
     /// selected style + pad offsets, scaled by the intensity slider.
-    /// Applied in CameraView as SwiftUI view modifiers on the preview
-    /// (.saturation / .brightness / .contrast / .colorMultiply) —
-    /// cheap GPU-composited view effects, no per-frame filtering.
+    /// Consumed by the filter snapshot (publishFilterSnapshot), which
+    /// the Metal-filtered preview reads per frame — never by the
+    /// capture queue directly.
     var styleParams: StyleFilterParams {
         StyleFilterParams.resolved(
             for: selectedStyle, tone: styleTone, color: styleColor, intensity: styleIntensity
         )
+    }
+
+    // MARK: - Filter snapshot (thread-safe, for the capture queue)
+
+    /// The style parameters + camera side the filtered preview needs,
+    /// snapshotted under a lock. The capture queue reads ONLY this —
+    /// never @Published state (reading @Published off the main thread
+    /// was part of the 91d68083 freeze).
+    struct FilterSnapshot {
+        var params: StyleFilterParams
+        var isFrontCamera: Bool
+    }
+
+    private let filterSnapshotLock = NSLock()
+    private var _filterSnapshot = FilterSnapshot(params: .identity, isFrontCamera: false)
+
+    /// Thread-safe read for the capture queue.
+    var filterSnapshot: FilterSnapshot {
+        filterSnapshotLock.lock()
+        defer { filterSnapshotLock.unlock() }
+        return _filterSnapshot
+    }
+
+    /// Recompute the snapshot from the current style inputs and camera
+    /// side. Main thread only (it reads @Published state). Called
+    /// from the style inputs' didSet, from isFrontCamera's didSet,
+    /// and once from init.
+    private func publishFilterSnapshot() {
+        let snapshot = FilterSnapshot(params: styleParams, isFrontCamera: isFrontCamera)
+        filterSnapshotLock.lock()
+        _filterSnapshot = snapshot
+        filterSnapshotLock.unlock()
+    }
+
+    override init() {
+        super.init()
+        publishFilterSnapshot()
     }
 
     func selectStyle(_ style: PhotoStyle) {
@@ -201,6 +252,40 @@ final class CameraManager: NSObject, ObservableObject {
     private var videoInput: AVCaptureDeviceInput?
     private var recordingTimer: Timer?
 
+    /// Video data output feeding the filtered live preview
+    /// (AVCaptureVideoPreviewLayer cannot take a CIFilter, so the
+    /// preview renders the frames itself). Created in startSession.
+    private(set) var videoOutput: AVCaptureVideoDataOutput?
+
+    /// The preview view's sample-buffer delegate, held weakly and
+    /// applied whenever the output exists (the output is created
+    /// asynchronously, so registration must survive that ordering).
+    private weak var filterDelegate: (any AVCaptureVideoDataOutputSampleBufferDelegate)?
+    private var filterDelegateQueue: DispatchQueue?
+
+    /// Register the preview renderer as the video-output delegate.
+    /// Safe to call before the output exists — it is applied as soon
+    /// as startSession creates it. Idempotent: the output's delegate
+    /// is only (re)set when the delegate or queue actually changed.
+    /// The coordinator calls this ONCE from makeUIView — never from
+    /// updateUIView (re-registering on every SwiftUI update was part
+    /// of the 91d68083 freeze).
+    func registerFilterDelegate(
+        _ delegate: (any AVCaptureVideoDataOutputSampleBufferDelegate)?,
+        queue: DispatchQueue?
+    ) {
+        let sameDelegate = filterDelegate === delegate
+        let sameQueue = filterDelegateQueue === queue
+        filterDelegate = delegate
+        filterDelegateQueue = queue
+        guard let output = videoOutput, !sameDelegate || !sameQueue else { return }
+        if let delegate, let queue {
+            output.setSampleBufferDelegate(delegate, queue: queue)
+        } else {
+            output.setSampleBufferDelegate(nil, queue: nil)
+        }
+    }
+
     // MARK: Session
 
     /// Request camera access (if needed) and start the preview session.
@@ -223,11 +308,11 @@ final class CameraManager: NSObject, ObservableObject {
         guard !session.isRunning else { return }
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self else { return }
-            // .photo — full-sensor frames for the preview layer, as in
-            // 1.2 (device-proven). The style effect is a SwiftUI view
-            // modifier on the preview, not a per-frame filter, so the
-            // session needs no video data output.
-            self.session.sessionPreset = .photo
+            // .high (1280x720) — the filtered live preview renders every
+            // frame through Core Image; full-sensor .photo frames would
+            // be wasted work for the viewfinder. Phase 2 capture will
+            // reconfigure the session when it needs full resolution.
+            self.session.sessionPreset = .high
             self.session.beginConfiguration()
             if self.videoInput == nil {
                 let position: AVCaptureDevice.Position = self.isFrontCamera ? .front : .back
@@ -236,6 +321,29 @@ final class CameraManager: NSObject, ObservableObject {
                    self.session.canAddInput(input) {
                     self.session.addInput(input)
                     self.videoInput = input
+                }
+            }
+            if self.videoOutput == nil {
+                let output = AVCaptureVideoDataOutput()
+                output.videoSettings = [
+                    kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA
+                ]
+                output.alwaysDiscardsLateVideoFrames = true
+                if self.session.canAddOutput(output) {
+                    self.session.addOutput(output)
+                    self.videoOutput = output
+                    if let connection = output.connection(with: .video) {
+                        if connection.isVideoOrientationSupported {
+                            connection.videoOrientation = .portrait
+                        }
+                        if connection.isVideoMirroringSupported {
+                            connection.isVideoMirrored = self.isFrontCamera
+                        }
+                    }
+                    if let delegate = self.filterDelegate,
+                       let queue = self.filterDelegateQueue {
+                        output.setSampleBufferDelegate(delegate, queue: queue)
+                    }
                 }
             }
             self.session.commitConfiguration()
@@ -349,6 +457,11 @@ final class CameraManager: NSObject, ObservableObject {
         } else {
             session.addInput(currentInput)
             isFrontCamera.toggle()
+        }
+        // Keep the filtered preview mirrored for the front camera.
+        if let connection = videoOutput?.connection(with: .video),
+           connection.isVideoMirroringSupported {
+            connection.isVideoMirrored = isFrontCamera
         }
         session.commitConfiguration()
     }

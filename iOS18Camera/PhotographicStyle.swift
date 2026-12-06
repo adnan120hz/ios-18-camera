@@ -105,32 +105,16 @@ struct PhotoStyle: Identifiable, Hashable {
 /// Resolved style parameters for one preview frame: the style's
 /// base adjustments, plus the Customize pad offsets (tone/color),
 /// all scaled by the intensity slider toward the unedited image.
-/// Applied to the preview in CameraView as SwiftUI view modifiers
-/// (.saturation / .brightness / .contrast / .colorMultiply) — the
-/// cheap GPU-composited equivalent of the Core Image chain
-/// (CIColorControls + CITemperatureAndTint) these values describe.
+/// Applied per frame to the live preview by the Metal-filtered
+/// pipeline (CameraPreviewView: CITemperatureAndTint +
+/// CIColorControls). This is a plausible per-style look, not Apple's
+/// exact scene-aware processing.
 struct StyleFilterParams {
     var saturation: Double
     var brightness: Double
     var contrast: Double
     var warmth: Double
     var tint: Double
-
-    /// Warmth/tint as a `.colorMultiply()` tint color. White (1,1,1)
-    /// is identity. Warmth > 0 (warmer) pulls blue down, warmth < 0
-    /// (cooler) pulls red down; tint > 0 (green) pulls red/blue down,
-    /// tint < 0 (magenta) pulls green down. Channels are only ever
-    /// reduced, never boosted, so the tint can never clip highlights.
-    var swiftUITint: Color {
-        let w = min(max(warmth / 1000, -1), 1)
-        var r = 1.0, g = 1.0, b = 1.0
-        if w > 0 { g -= 0.06 * w; b -= 0.16 * w }
-        else { r -= 0.10 * (-w); g -= 0.03 * (-w) }
-        let t = min(max(tint / 25, -1), 1)
-        if t > 0 { r -= 0.04 * t; b -= 0.04 * t }
-        else { g -= 0.04 * (-t) }
-        return Color(red: r, green: g, blue: b)
-    }
 
     static let identity = StyleFilterParams(
         saturation: 1, brightness: 0, contrast: 1, warmth: 0, tint: 0

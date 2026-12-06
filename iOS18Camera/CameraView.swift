@@ -36,17 +36,14 @@ struct CameraView: View {
             // top/bottom, 16:9 taller, 1:1 square). The top bar and
             // bottom controls sit in the black areas.
             GeometryReader { geo in
-                // The style effect is SwiftUI view modifiers on the
-                // preview itself (saturation / brightness / contrast /
-                // warm-cool tint) — cheap GPU-composited view effects,
-                // no per-frame filtering. Standard = identity, B&W
-                // styles resolve to saturation 0. Updates live while
-                // swiping styles or dragging the tone/color pad.
-                CameraPreviewView(session: manager.session)
-                    .saturation(manager.styleParams.saturation)
-                    .brightness(manager.styleParams.brightness)
-                    .contrast(manager.styleParams.contrast)
-                    .colorMultiply(manager.styleParams.swiftUITint)
+                // The style effect is applied per frame inside the
+                // Metal-filtered preview (CameraPreviewView renders
+                // each frame through the style's Core Image chain).
+                // SwiftUI view modifiers (.saturation / .brightness /
+                // .contrast / .colorMultiply) cannot affect a camera
+                // preview — the video is hardware-composited and
+                // bypasses them, so they did nothing visible.
+                CameraPreviewView(session: manager.session, manager: manager)
                     .frame(
                         width: geo.size.width,
                         height: geo.size.width / manager.portraitAspect

@@ -1,20 +1,26 @@
 import SwiftUI
 
-/// iOS 18 Camera UI — Phase 1.2 + Photographic Styles (iPhone 16
-/// generation on every device: 15 styles in Undertones + Moods,
-/// applied to the live preview as SwiftUI view modifiers, tone/color
-/// pad + intensity slider). The preview is the 1.2
-/// AVCaptureVideoPreviewLayer implementation — the Metal-filtered
-/// pipeline (AVCaptureVideoDataOutput → CIContext → MTKView) froze
-/// the phone on launch and was removed.
-/// Matched to the real Camera app on the user's phone: distinct
-/// top-bar circle styles, single zoom indicator with a zoom dial,
-/// dotted shutter ring for Time-Lapse / Slo-Mo, video quality
-/// labels, Pano guide, Portrait lighting, per-mode controls row.
-/// Black viewfinder sized by the selected aspect ratio (4:3
-/// letterboxed, 16:9 taller, 1:1 square). No photo/video capture
-/// yet — the shutter animates and the video timer counts, but nothing
-/// is saved.
+/// iOS 18 Camera UI — full overhaul, matched to the real Camera app
+/// (measured from the reference photos/videos):
+/// - Per-mode geometry: Photo 4:3 is a letterboxed box (top bar
+///   114 pt, bottom black 210 pt); Video/Slo-Mo/Time-Lapse/Cinematic/
+///   Pano/Spatial and Photo 16:9 are full-bleed (top bar 78 pt, the
+///   image runs under the mode selector and shutter). The preview is
+///   top-anchored, never vertically centered, and shifts up ~18 pt
+///   when the controls open.
+/// - Zoom pills per iPhone series (from the device's real lenses),
+///   above the mode carousel; the radial dial appears only on
+///   long-press of a pill.
+/// - Controls row, iPhone 16 style: flash, live, styles (pad icon),
+///   aspect, exposure, timer — no Night button (Night is automatic).
+/// - Photographic Styles (iPhone 16 generation, 15 styles) with LIVE
+///   thumbnails, picker + customize pad in the bottom black area.
+/// - Tap-to-focus (yellow box + sun drag), long-press AE/AF Lock,
+///   Action Mode, timer countdown, macro flower icon.
+/// The preview is the hardened Metal-filtered pipeline
+/// (AVCaptureVideoDataOutput → CIContext → MTKView); no SwiftUI
+/// modifiers on it. Photo/video capture is Phase 2 — the shutter
+/// animates and the video timer counts, but nothing is saved yet.
 struct CameraView: View {
     @StateObject private var manager = CameraManager()
     @State private var photoFlash = false
@@ -22,90 +28,93 @@ struct CameraView: View {
     /// Centered style in the picker strip (drives the live preview
     /// while swiping, and is scrolled to on tap / on open).
     @State private var pickerScrollID: String?
+    /// Current press location on the preview (for tap-to-focus and
+    /// long-press AE/AF lock) + when the press started.
+    @State private var pressLocation: CGPoint?
+    @State private var pressStart: Date?
+    /// Exposure value when the sun drag started.
+    @State private var sunDragStartExposure: Double?
 
     private enum ControlKind: String, CaseIterable {
-        case flash, night, livePhoto, aspect, timer, styles, exposure
+        case flash, livePhoto, styles, aspect, exposure, timer, actionMode
     }
 
     var body: some View {
-        ZStack {
+        GeometryReader { geo in
+            cameraBody(geo: geo)
+        }
+        .ignoresSafeArea()
+        .animation(.easeInOut(duration: 0.3), value: manager.aspectRatio)
+        .animation(.easeInOut(duration: 0.3), value: manager.controlsExpanded)
+        .animation(.easeInOut(duration: 0.2), value: manager.showZoomDial)
+        .onAppear { manager.start() }
+        .onDisappear { manager.stop() }
+        .onChange(of: manager.capturePulse) { _, _ in
+            // Shutter flash on every capture.
+            withAnimation(.easeOut(duration: 0.12)) { photoFlash = true }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                withAnimation(.easeOut(duration: 0.2)) { photoFlash = false }
+            }
+        }
+    }
+
+    /// The camera screen for one geometry size. (A plain function, not
+    /// a ViewBuilder — the preview rect is a local `let` here.)
+    private func cameraBody(geo: GeometryProxy) -> some View {
+        let rect = manager.previewRect(in: geo.size)
+        return ZStack {
             Color.black.ignoresSafeArea()
 
-            // Live preview, sized by the selected aspect ratio and
-            // centered vertically (4:3 letterboxed with black bars
-            // top/bottom, 16:9 taller, 1:1 square). The top bar and
-            // bottom controls sit in the black areas.
-            GeometryReader { geo in
-                // The style effect is applied per frame inside the
-                // Metal-filtered preview (CameraPreviewView renders
-                // each frame through the style's Core Image chain).
-                // SwiftUI view modifiers (.saturation / .brightness /
-                // .contrast / .colorMultiply) cannot affect a camera
-                // preview — the video is hardware-composited and
-                // bypasses them, so they did nothing visible.
-                CameraPreviewView(session: manager.session, manager: manager)
-                    .frame(
-                        width: geo.size.width,
-                        height: geo.size.width / manager.portraitAspect
-                    )
-                    .position(x: geo.size.width / 2, y: geo.size.height / 2)
-                    .clipped()
+            // Live preview, top-anchored per mode (see
+            // manager.previewRect). The style effect is applied
+            // per frame inside the Metal-filtered preview.
+            CameraPreviewView(session: manager.session, manager: manager)
+                .frame(width: rect.width, height: rect.height)
+                .position(x: rect.midX, y: rect.midY)
+                .clipped()
+                .gesture(previewGestures(previewSize: rect.size))
 
-                // Zoom dial overlay, anchored to the preview's bottom
-                // edge, shown while the zoom is being adjusted.
-                if manager.showZoomDial {
-                    ZoomDialView(manager: manager)
-                        .frame(width: geo.size.width, height: 190)
-                        .position(
-                            x: geo.size.width / 2,
-                            y: geo.size.height / 2
-                                + (geo.size.width / manager.portraitAspect) / 2 - 95
-                        )
-                        .transition(.opacity)
-                        .animation(.easeInOut(duration: 0.2), value: manager.showZoomDial)
-                }
-
-                // Panorama guide overlay, centered on the preview.
-                if manager.mode == .pano {
-                    panoGuide
-                        .frame(width: geo.size.width)
-                        .position(x: geo.size.width / 2, y: geo.size.height / 2)
-                }
+            // Panorama guide overlay, centered on the preview.
+            if manager.mode == .pano {
+                panoGuide
+                    .frame(width: rect.width)
+                    .position(x: rect.midX, y: rect.midY)
             }
-            .ignoresSafeArea()
-            .animation(.easeInOut(duration: 0.3), value: manager.aspectRatio)
-            .animation(.easeInOut(duration: 0.2), value: manager.showZoomDial)
-            .gesture(
-                DragGesture(minimumDistance: 20, coordinateSpace: .local)
-                    .onEnded { value in
-                        // Swipe up on the viewfinder opens the controls
-                        // menu, swipe down closes it — like iOS Camera.
-                        if value.translation.height < -30 {
-                            withAnimation(.easeInOut(duration: 0.2)) {
-                                manager.controlsExpanded = true
-                            }
-                        } else if value.translation.height > 30 {
-                            withAnimation(.easeInOut(duration: 0.2)) {
-                                manager.controlsExpanded = false
-                                manager.stylesPickerOpen = false
-                                manager.customizePadOpen = false
-                            }
-                        }
-                    }
-            )
+
+            // Zoom dial overlay (long-press on a pill only),
+            // anchored to the preview's bottom edge.
+            if manager.showZoomDial {
+                ZoomDialView(manager: manager)
+                    .frame(width: rect.width, height: 190)
+                    .position(x: rect.midX, y: rect.maxY - 95)
+                    .transition(.opacity)
+                    .animation(.easeInOut(duration: 0.2), value: manager.showZoomDial)
+            }
+
+            // Tap-to-focus box + sun, AE/AF Lock text, countdown.
+            focusOverlay(in: rect)
+
+            // Tone/color/intensity values at the top of the screen
+            // while the customize pad is open.
+            if manager.customizePadOpen {
+                Text("Tone \(signed(manager.styleTone))  ·  Color \(signed(manager.styleColor))  ·  \(Int(manager.styleIntensity * 100))%")
+                    .font(.system(size: 14, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(.white)
+                    .position(x: geo.size.width / 2, y: manager.topBarHeight(for: geo.size) + 16)
+            }
 
             VStack(spacing: 0) {
-                // The real Camera app hides the top bar in Pano and
-                // Time-Lapse (full-bleed viewfinder).
-                if manager.mode != .pano && manager.mode != .timeLapse {
-                    topBar
-                }
+                topBar
+                    .frame(height: manager.topBarHeight(for: geo.size))
                 Spacer()
-                if manager.mode == .photo && manager.showStylesOnboarding {
-                    stylesOnboarding
-                    Spacer()
-                }
-                bottomArea
+                bottomControls
+            }
+
+            // Photographic Styles onboarding (Photo mode, once).
+            if manager.mode == .photo && manager.showStylesOnboarding {
+                Color.black.opacity(0.75)
+                    .ignoresSafeArea()
+                stylesOnboarding
             }
 
             // Photo shutter flash (Phase 1 visual only).
@@ -113,116 +122,298 @@ struct CameraView: View {
                 .opacity(photoFlash ? 0.85 : 0)
                 .ignoresSafeArea()
                 .allowsHitTesting(false)
-
-            // Customize tone/color pad overlay (Styles picker).
-            if manager.customizePadOpen {
-                Color.black.opacity(0.45)
-                    .ignoresSafeArea()
-                    .onTapGesture { manager.customizePadOpen = false }
-                styleCustomizePad
-            }
         }
-        .onAppear { manager.start() }
-        .onDisappear { manager.stop() }
+    }
+
+    private func signed(_ value: Double) -> String {
+        String(format: "%+.2f", value)
+    }
+
+    // MARK: - Preview gestures (focus tap, AE/AF long-press, controls swipe)
+
+    /// One composed gesture on the preview: a tap focuses, a
+    /// long-press locks AE/AF, a vertical swipe opens/closes the
+    /// controls. A tap is a quick, still touch (under 0.5 s, moved
+    /// under 10 pt) — swipes and holds are not taps.
+    private func previewGestures(previewSize: CGSize) -> some Gesture {
+        let tapDrag = DragGesture(minimumDistance: 0, coordinateSpace: .local)
+            .onChanged { value in
+                if pressStart == nil {
+                    pressStart = Date()
+                    pressLocation = value.location
+                }
+                pressLocation = value.location
+            }
+            .onEnded { value in
+                defer { pressStart = nil }
+                guard let start = pressStart else { return }
+                let duration = Date().timeIntervalSince(start)
+                let moved = hypot(value.translation.width, value.translation.height)
+                guard duration < 0.5, moved < 10,
+                      let location = pressLocation,
+                      previewSize.width > 0, previewSize.height > 0 else { return }
+                let unit = CGPoint(
+                    x: location.x / previewSize.width,
+                    y: location.y / previewSize.height
+                )
+                if manager.aeafLocked {
+                    manager.unlockFocusAndExposure()
+                } else {
+                    manager.focus(at: unit)
+                }
+            }
+        let swipeDrag = DragGesture(minimumDistance: 20, coordinateSpace: .local)
+            .onEnded { value in
+                // Swipe up on the viewfinder opens the controls menu,
+                // swipe down closes it — like iOS Camera.
+                if value.translation.height < -30 {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        manager.controlsExpanded = true
+                    }
+                } else if value.translation.height > 30 {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        manager.controlsExpanded = false
+                        manager.stylesPickerOpen = false
+                        manager.customizePadOpen = false
+                    }
+                }
+            }
+        let longPress = LongPressGesture(minimumDuration: 0.5)
+            .onEnded { _ in
+                guard let location = pressLocation,
+                      previewSize.width > 0, previewSize.height > 0 else { return }
+                let unit = CGPoint(
+                    x: location.x / previewSize.width,
+                    y: location.y / previewSize.height
+                )
+                // Focus here first (if not already focused), then lock.
+                if manager.focusPoint == nil {
+                    manager.focus(at: unit)
+                }
+                manager.lockFocusAndExposure()
+            }
+        return tapDrag.simultaneously(with: swipeDrag).simultaneously(with: longPress)
+    }
+
+    // MARK: - Focus / countdown overlay
+
+    @ViewBuilder
+    private func focusOverlay(in rect: CGRect) -> some View {
+        // AE/AF Lock text at the top of the preview.
+        if manager.aeafLocked {
+            Text("AE/AF LOCK")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(Color.cameraYellow)
+                .position(x: rect.midX, y: rect.minY + 30)
+        }
+        // Countdown number in the middle of the preview.
+        if manager.countdownActive {
+            Text("\(manager.countdownRemaining)")
+                .font(.system(size: 72, weight: .bold))
+                .foregroundStyle(.white)
+                .position(x: rect.midX, y: rect.midY)
+        }
+        // Yellow focus box + sun icon (drag the sun vertically to
+        // change the exposure, like the real Camera app).
+        if let point = manager.focusPoint, manager.focusBoxVisible {
+            RoundedRectangle(cornerRadius: 4)
+                .stroke(Color.cameraYellow, lineWidth: 1.5)
+                .frame(width: 80, height: 80)
+                .position(x: rect.minX + point.x * rect.width, y: rect.minY + point.y * rect.height)
+            Image(systemName: "sun.max.fill")
+                .font(.system(size: 18, weight: .semibold))
+                .foregroundStyle(Color.cameraYellow)
+                .frame(width: 36, height: 36)
+                .position(x: rect.minX + point.x * rect.width + 56, y: rect.minY + point.y * rect.height)
+                .gesture(
+                    DragGesture(minimumDistance: 2)
+                        .onChanged { value in
+                            if sunDragStartExposure == nil {
+                                sunDragStartExposure = manager.exposure
+                            }
+                            let start = sunDragStartExposure ?? 0
+                            // Drag up = brighter, down = darker.
+                            manager.exposure = min(max(start + (-value.translation.height / 120) * 2, -2), 2)
+                            manager.applyExposure()
+                        }
+                        .onEnded { _ in
+                            sunDragStartExposure = nil
+                        }
+                )
+        }
     }
 
     // MARK: - Top bar
 
+    /// Per-mode top bar. The real Camera app hides the icons in Pano
+    /// and Time-Lapse (the top bar is empty there) — but the SPACE
+    /// stays (the viewfinder is not full-bleed there either).
     private var topBar: some View {
-        HStack {
-            // Left: flash in a THIN WHITE CIRCLE OUTLINE.
-            Button { manager.cycleFlash() } label: {
-                ZStack {
-                    Circle()
-                        .stroke(Color.white, lineWidth: 1.5)
-                        .frame(width: 36, height: 36)
-                    Image(systemName: manager.flashMode.iconName)
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(.white)
-                }
-                .frame(width: 44, height: 44)
-            }
-            .buttonStyle(.plain)
-
-            Spacer()
-
-            // Center: chevron in a DARK FILLED circle (photo family)
-            // or the recording timer (video family).
-            if manager.mode.isVideoFamily {
-                Text(manager.isRecording ? manager.recordingTimeString : "00:00:00")
-                    .font(.system(size: 17, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(manager.isRecording ? .red : .white)
-                    .onTapGesture {
-                        // The timer doubles as the controls toggle in video
-                        // modes, where the chevron is replaced by the timer.
-                        withAnimation(.easeInOut(duration: 0.2)) {
-                            manager.controlsExpanded.toggle()
-                        }
-                    }
+        Group {
+            if manager.mode == .pano || manager.mode == .timeLapse {
+                EmptyView()
             } else {
-                Button {
-                    withAnimation(.easeInOut(duration: 0.2)) {
-                        manager.controlsExpanded.toggle()
-                        if !manager.controlsExpanded {
-                            manager.stylesPickerOpen = false
-                            manager.customizePadOpen = false
+                HStack {
+                    // Left: flash in a THIN WHITE CIRCLE OUTLINE.
+                    Button { manager.cycleFlash() } label: {
+                        ZStack {
+                            Circle()
+                                .stroke(Color.white, lineWidth: 1.5)
+                                .frame(width: 36, height: 36)
+                            Image(systemName: manager.flashMode.iconName)
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundStyle(.white)
                         }
+                        .frame(width: 44, height: 44)
                     }
-                } label: {
-                    ZStack {
-                        Circle()
-                            .fill(Color.white.opacity(0.18))
-                            .frame(width: 36, height: 36)
-                        Image(systemName: manager.controlsExpanded ? "chevron.down" : "chevron.up")
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundStyle(manager.controlsExpanded ? Color.cameraYellow : .white)
+                    .buttonStyle(.plain)
+
+                    // Action Mode (running man) next to the flash,
+                    // Video mode only, when the device supports it.
+                    if manager.mode == .video && manager.actionModeSupported {
+                        Button { manager.setActionMode(!manager.actionModeOn) } label: {
+                            Image(systemName: "figure.run")
+                                .font(.system(size: 18, weight: .semibold))
+                                .foregroundStyle(manager.actionModeOn ? Color.cameraYellow : .white)
+                                .frame(width: 44, height: 44)
+                        }
+                        .buttonStyle(.plain)
                     }
-                    .frame(width: 44, height: 44)
+
+                    // Macro flower, while the camera is in macro mode.
+                    if manager.macroActive && manager.mode.isPhotoFamily {
+                        Button { manager.setMacroEnabled(false) } label: {
+                            Image(systemName: "flower")
+                                .font(.system(size: 18, weight: .semibold))
+                                .foregroundStyle(Color.cameraYellow)
+                                .frame(width: 44, height: 44)
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    Spacer()
+
+                    // Center: chevron in a DARK FILLED circle (photo
+                    // family) or the recording timer (video family).
+                    if manager.mode.isVideoFamily {
+                        Text(manager.isRecording ? manager.recordingTimeString : "00:00:00")
+                            .font(.system(size: 17, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(manager.isRecording ? .red : .white)
+                            .onTapGesture {
+                                // The timer doubles as the controls
+                                // toggle in video modes, where the
+                                // chevron is replaced by the timer.
+                                withAnimation(.easeInOut(duration: 0.2)) {
+                                    manager.controlsExpanded.toggle()
+                                }
+                            }
+                    } else {
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.2)) {
+                                manager.controlsExpanded.toggle()
+                                if !manager.controlsExpanded {
+                                    manager.stylesPickerOpen = false
+                                    manager.customizePadOpen = false
+                                }
+                            }
+                        } label: {
+                            ZStack {
+                                Circle()
+                                    .fill(Color.white.opacity(0.18))
+                                    .frame(width: 36, height: 36)
+                                Image(systemName: manager.controlsExpanded ? "chevron.down" : "chevron.up")
+                                    .font(.system(size: 15, weight: .semibold))
+                                    .foregroundStyle(manager.controlsExpanded ? Color.cameraYellow : .white)
+                            }
+                            .frame(width: 44, height: 44)
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    Spacer()
+
+                    // Right: Styles pad (iPhone 16 entry point) +
+                    // Live Photo (photo) / depth "f" (Portrait) /
+                    // format label (video family).
+                    if manager.mode == .photo || manager.mode == .portrait {
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.2)) {
+                                manager.controlsExpanded = true
+                                manager.stylesPickerOpen = true
+                                manager.customizePadOpen = false
+                            }
+                        } label: {
+                            Image(systemName: "square.grid.3x3")
+                                .font(.system(size: 17, weight: .semibold))
+                                .foregroundStyle(manager.stylesSelected ? Color.cameraYellow : .white)
+                                .frame(width: 44, height: 44)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    if manager.mode.isVideoFamily {
+                        formatLabelMenu
+                    } else if manager.mode == .portrait {
+                        Button { /* Phase 2: depth control */ } label: {
+                            ZStack {
+                                Circle()
+                                    .stroke(Color.white, lineWidth: 1.5)
+                                    .frame(width: 36, height: 36)
+                                Text("f")
+                                    .font(.system(size: 19, weight: .medium, design: .serif))
+                                    .italic()
+                                    .foregroundStyle(.white)
+                            }
+                            .frame(width: 44, height: 44)
+                        }
+                        .buttonStyle(.plain)
+                    } else {
+                        Button { manager.livePhotoOn.toggle() } label: {
+                            ZStack {
+                                Circle()
+                                    .stroke(Color.white, style: StrokeStyle(lineWidth: 1.5, dash: [2, 2.5]))
+                                    .frame(width: 36, height: 36)
+                                Image(systemName: manager.livePhotoOn ? "livephoto" : "livephoto.slash")
+                                    .font(.system(size: 16, weight: .semibold))
+                                    .foregroundStyle(.white)
+                            }
+                            .frame(width: 44, height: 44)
+                        }
+                        .buttonStyle(.plain)
+                    }
                 }
-                .buttonStyle(.plain)
+                .padding(.horizontal, 16)
             }
+        }
+    }
 
-            Spacer()
+    /// The video format label (top-right, video family). Tapping it
+    /// opens the REAL format menu — the label always reads from the
+    /// active format, never a hardcoded string.
+    private var formatChoices: [VideoFormatChoice] {
+        manager.videoFormatChoices(for: manager.mode)
+    }
 
-            // Right: Live Photo in a THIN DOTTED CIRCLE OUTLINE (photo
-            // family), depth "f" in a thin outline (Portrait), or the
-            // format label (video family).
-            if manager.mode.isVideoFamily {
+    @ViewBuilder
+    private var formatLabelMenu: some View {
+        if formatChoices.isEmpty {
+            Text(manager.formatLabel)
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 72, alignment: .trailing)
+        } else {
+            Menu {
+                ForEach(formatChoices) { choice in
+                    Button(choice.label) {
+                        manager.setVideoFormat(choice, for: manager.mode)
+                    }
+                }
+            } label: {
                 Text(manager.formatLabel)
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(.white)
-                    .frame(width: 64, alignment: .trailing)
-            } else if manager.mode == .portrait {
-                Button { /* Phase 2: depth control */ } label: {
-                    ZStack {
-                        Circle()
-                            .stroke(Color.white, lineWidth: 1.5)
-                            .frame(width: 36, height: 36)
-                        Text("f")
-                            .font(.system(size: 19, weight: .medium, design: .serif))
-                            .italic()
-                            .foregroundStyle(.white)
-                    }
-                    .frame(width: 44, height: 44)
-                }
-                .buttonStyle(.plain)
-            } else {
-                Button { manager.livePhotoOn.toggle() } label: {
-                    ZStack {
-                        Circle()
-                            .stroke(Color.white, style: StrokeStyle(lineWidth: 1.5, dash: [2, 2.5]))
-                            .frame(width: 36, height: 36)
-                        Image(systemName: manager.livePhotoOn ? "livephoto" : "livephoto.slash")
-                            .font(.system(size: 16, weight: .semibold))
-                            .foregroundStyle(.white)
-                    }
-                    .frame(width: 44, height: 44)
-                }
-                .buttonStyle(.plain)
+                    .frame(width: 72, alignment: .trailing)
             }
         }
-        .padding(.horizontal, 16)
-        .padding(.top, 6)
     }
 
     // MARK: - Photographic Styles onboarding (Photo mode, shown once)
@@ -294,72 +485,67 @@ struct CameraView: View {
 
     // MARK: - Bottom area
 
-    private var bottomArea: some View {
-        VStack(spacing: 12) {
-            if manager.mode == .portrait {
-                if !manager.controlsExpanded {
+    private var bottomControls: some View {
+        VStack(spacing: 10) {
+            if manager.customizePadOpen {
+                styleCustomizePad
+            } else {
+                if manager.mode == .portrait && !manager.controlsExpanded && !manager.stylesPickerOpen {
                     portraitLightingRow
                 }
-            } else if !manager.showZoomDial {
-                // The zoom dial replaces the indicator while adjusting.
-                zoomIndicator
-            }
-
-            if manager.controlsExpanded {
-                controlsRow
-                if selectedControl == .exposure {
-                    exposureSlider
+                if !manager.controlsExpanded && !manager.stylesPickerOpen && manager.zoomPills.count > 1 {
+                    zoomPillRow
                 }
+                if manager.controlsExpanded && !manager.stylesPickerOpen {
+                    controlsRow
+                    if selectedControl == .exposure {
+                        exposureSlider
+                    }
+                }
+                // The styles picker sits where the mode selector was
+                // (under the controls row when it is open).
+                if manager.stylesPickerOpen {
+                    stylesPicker
+                } else {
+                    modeSelector
+                }
+                HStack {
+                    thumbnailButton
+                    Spacer()
+                    shutterButton
+                    Spacer()
+                    flipButton
+                }
+                .padding(.horizontal, 30)
             }
-            // The styles picker sits where the mode selector was
-            // (under the controls row when it is open).
-            if manager.stylesPickerOpen {
-                stylesPicker
-            } else if !manager.controlsExpanded {
-                modeSelector
-            }
-
-            HStack {
-                thumbnailButton
-                Spacer()
-                shutterButton
-                Spacer()
-                flipButton
-            }
-            .padding(.horizontal, 30)
-            .padding(.bottom, 6)
         }
+        .padding(.bottom, 6)
     }
 
-    // MARK: - Zoom indicator (single dark circle, lower viewfinder)
+    // MARK: - Zoom pill row (per-series, above the mode carousel)
 
-    /// Tap to cycle 0.5x -> 1x -> 2x; the zoom dial appears while
-    /// adjusting. Hidden in Portrait (lighting row takes its place)
-    /// and while the dial is showing.
-    private var zoomIndicator: some View {
-        Button { manager.cycleZoom() } label: {
-            ZStack {
-                Circle()
-                    .fill(Color.black.opacity(0.45))
-                    .frame(width: 56, height: 56)
-                Text(manager.zoomFactorString)
-                    .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(.white)
+    /// Dark circles, white text, the active pill yellow — like the
+    /// iPhone 16 pill row. Tap a pill to switch lenses; long-press a
+    /// pill for the radial zoom dial. Hidden in Portrait when the
+    /// lighting row is up, while the controls are open, and while the
+    /// styles picker is open (the picker takes that space).
+    private var zoomPillRow: some View {
+        HStack(spacing: 14) {
+            ForEach(manager.zoomPills, id: \.self) { factor in
+                ZoomPillButton(manager: manager, factor: factor)
             }
         }
-        .buttonStyle(.plain)
     }
 
     // MARK: - Portrait lighting (Portrait mode only)
 
     private var portraitLightingRow: some View {
         VStack(spacing: 10) {
+            // Plain gray text (no yellow pill background), like the
+            // real Camera app.
             Text(CameraManager.portraitLightingNames[manager.portraitLighting])
                 .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(.black)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 5)
-                .background(Color.cameraYellow, in: RoundedRectangle(cornerRadius: 5))
+                .foregroundStyle(.white.opacity(0.75))
             HStack(spacing: 22) {
                 Button { manager.portraitLighting = 0 } label: {
                     Image(systemName: "cube")
@@ -434,15 +620,20 @@ struct CameraView: View {
 
     // MARK: - Controls row (expanded, per-mode tool set)
 
-    /// Tools shown in the expanded controls row. Photo family gets the
-    /// full set (flash, Night mode, Live Photo, aspect, timer, Styles,
-    /// exposure); video family and Pano get flash / exposure / timer.
+    /// Tools shown in the expanded controls row, iPhone 16 order:
+    /// flash, live, styles (pad icon), aspect, exposure, timer.
+    /// No Night button — Night mode is automatic, not a row button.
+    /// Video mode gets flash / exposure / Action Mode instead.
     private var controlToolsForMode: [ControlKind] {
         switch manager.mode {
         case .photo, .portrait, .spatial:
-            return [.flash, .night, .livePhoto, .aspect, .timer, .styles, .exposure]
-        default:
-            return [.flash, .exposure, .timer]
+            return [.flash, .livePhoto, .styles, .aspect, .exposure, .timer]
+        case .video:
+            return manager.actionModeSupported ? [.flash, .exposure, .actionMode] : [.flash, .exposure]
+        case .sloMo, .cinematic, .pano:
+            return [.flash, .exposure]
+        case .timeLapse:
+            return [.exposure]
         }
     }
 
@@ -468,15 +659,6 @@ struct CameraView: View {
                     .font(.system(size: 18, weight: .semibold))
                     .foregroundStyle(manager.flashMode != .off ? Color.cameraYellow : .white)
             }
-        case .night:
-            controlButtonShell(isActive: manager.nightModeOn) {
-                selectedControl = .night
-                manager.nightModeOn.toggle()
-            } content: {
-                Image(systemName: "moon")
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(manager.nightModeOn ? Color.cameraYellow : .white)
-            }
         case .livePhoto:
             controlButtonShell(isActive: manager.livePhotoOn) {
                 selectedControl = .livePhoto
@@ -486,14 +668,45 @@ struct CameraView: View {
                     .font(.system(size: 18, weight: .semibold))
                     .foregroundStyle(manager.livePhotoOn ? Color.cameraYellow : .white)
             }
-        case .aspect:
-            controlButtonShell(isActive: false) {
-                selectedControl = .aspect
-                manager.cycleAspectRatio()
+        case .styles:
+            controlButtonShell(isActive: manager.stylesPickerOpen) {
+                selectedControl = .styles
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    manager.stylesPickerOpen.toggle()
+                    if manager.stylesPickerOpen {
+                        manager.customizePadOpen = false
+                        pickerScrollID = manager.selectedStyleID
+                    }
+                }
             } content: {
-                Text(manager.aspectRatio)
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(.white)
+                Image(systemName: "square.grid.3x3")
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(manager.stylesPickerOpen ? Color.cameraYellow : .white)
+            }
+        case .aspect:
+            // Aspect + photo size + HEIF/JPEG, in one menu (the
+            // resolution is real and changeable, not a label).
+            Menu {
+                Section("Aspect") {
+                    ForEach(["4:3", "16:9", "1:1"], id: \.self) { ratio in
+                        Button(ratio) { manager.setAspectRatio(ratio) }
+                    }
+                }
+                Section("Photo Size") {
+                    ForEach(manager.photoFormatChoices()) { choice in
+                        Button(choice.label) { manager.setPhotoFormat(choice) }
+                    }
+                }
+                Section("Format") {
+                    Button("HEIF") { manager.setPhotoCodec(hevc: true) }
+                    Button("JPEG") { manager.setPhotoCodec(hevc: false) }
+                }
+            } label: {
+                controlCircle(isActive: false) {
+                    Text(manager.aspectRatio)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.white)
+                }
             }
         case .timer:
             controlButtonShell(isActive: manager.timerSeconds > 0) {
@@ -504,19 +717,6 @@ struct CameraView: View {
                     .font(.system(size: 18, weight: .semibold))
                     .foregroundStyle(manager.timerSeconds > 0 ? Color.cameraYellow : .white)
             }
-        case .styles:
-            controlButtonShell(isActive: manager.stylesSelected) {
-                selectedControl = .styles
-                withAnimation(.easeInOut(duration: 0.2)) {
-                    manager.stylesPickerOpen.toggle()
-                    if manager.stylesPickerOpen {
-                        manager.customizePadOpen = false
-                        pickerScrollID = manager.selectedStyleID
-                    }
-                }
-            } content: {
-                stylesIcon
-            }
         case .exposure:
             controlButtonShell(isActive: selectedControl == .exposure) {
                 selectedControl = selectedControl == .exposure ? nil : .exposure
@@ -525,51 +725,50 @@ struct CameraView: View {
                     .font(.system(size: 18, weight: .semibold))
                     .foregroundStyle(selectedControl == .exposure ? Color.cameraYellow : .white)
             }
+        case .actionMode:
+            controlButtonShell(isActive: manager.actionModeOn) {
+                selectedControl = .actionMode
+                manager.setActionMode(!manager.actionModeOn)
+            } content: {
+                Image(systemName: "figure.run")
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(manager.actionModeOn ? Color.cameraYellow : .white)
+            }
         }
     }
 
-    /// Dark filled circle shell shared by every controls-row tool (40pt,
-    /// so all 7 photo-family tools fit the screen width).
+    /// Dark filled circle shell shared by every controls-row tool.
     private func controlButtonShell<Content: View>(
         isActive: Bool,
         action: @escaping () -> Void,
         @ViewBuilder content: () -> Content
     ) -> some View {
         Button(action: action) {
-            ZStack {
-                Circle()
-                    .fill(Color.white.opacity(isActive ? 0.32 : 0.15))
-                    .frame(width: 40, height: 40)
-                content()
-            }
+            controlCircle(isActive: isActive, content: content)
         }
         .buttonStyle(.plain)
     }
 
-    /// Photographic Styles icon: two overlapping circles (as in the
-    /// real Camera app's controls row).
-    private var stylesIcon: some View {
+    private func controlCircle<Content: View>(
+        isActive: Bool,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
         ZStack {
             Circle()
-                .stroke(Color.white.opacity(0.85), lineWidth: 1.8)
-                .frame(width: 15, height: 15)
-                .offset(x: -3.5, y: -3)
-            Circle()
-                .stroke(manager.stylesSelected ? Color.cameraYellow : Color.white.opacity(0.85), lineWidth: 1.8)
-                .frame(width: 15, height: 15)
-                .offset(x: 3.5, y: 3)
+                .fill(Color.white.opacity(isActive ? 0.32 : 0.15))
+                .frame(width: 40, height: 40)
+            content()
         }
-        .frame(width: 24, height: 24)
     }
 
     // MARK: - Photographic Styles picker (iPhone 16 generation)
 
-    /// Horizontal swipe strip of style thumbnails over the live
-    /// preview: Undertones on the left, Moods on the right. Swiping
-    /// the strip previews each style live on the viewfinder (the
-    /// centered style becomes the selected one); tapping a thumbnail
-    /// selects it too. Opened from the Styles button in the controls
-    /// row (or from the onboarding "Try It").
+    /// Horizontal swipe strip of LIVE style thumbnails in the bottom
+    /// black area (replacing the mode selector while open). Each tile
+    /// shows the current scene with that style applied — not a
+    /// gradient swatch. Swiping the strip previews each style live on
+    /// the viewfinder (the centered style becomes the selected one);
+    /// tapping a thumbnail selects it too.
     private var stylesPicker: some View {
         VStack(spacing: 6) {
             // Header: selected style name + group, Customize, close.
@@ -631,8 +830,9 @@ struct CameraView: View {
         }
     }
 
-    /// One style thumbnail: a gradient swatch in the style's colors
-    /// with the name underneath. Selected = yellow ring + yellow name.
+    /// One style thumbnail: the live scene through the style's filter
+    /// (62x62), with the name underneath. Selected = yellow ring +
+    /// yellow name. Until the first live frame renders, a dark tile.
     private func styleThumbnail(_ style: PhotoStyle) -> some View {
         let isSelected = manager.selectedStyleID == style.id
         return Button {
@@ -642,22 +842,7 @@ struct CameraView: View {
             }
         } label: {
             VStack(spacing: 5) {
-                RoundedRectangle(cornerRadius: 9)
-                    .fill(
-                        LinearGradient(
-                            colors: style.swatch,
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )
-                    )
-                    .frame(width: 62, height: 62)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 9)
-                            .stroke(
-                                isSelected ? Color.cameraYellow : Color.white.opacity(0.25),
-                                lineWidth: isSelected ? 2.5 : 1
-                            )
-                    )
+                StyleThumbnailTile(style: style, provider: manager.styleThumbnails, isSelected: isSelected)
                 Text(style.name)
                     .font(.system(size: 10, weight: isSelected ? .bold : .medium))
                     .foregroundStyle(isSelected ? Color.cameraYellow : .white.opacity(0.85))
@@ -670,18 +855,19 @@ struct CameraView: View {
         .id(style.id)
     }
 
-    // MARK: - Customize tone/color pad
+    // MARK: - Customize tone/color pad (bottom black area)
 
-    /// Square tone/color pad + intensity slider + reset, over the
-    /// viewfinder. Drag vertically for Tone (up = brighter), drag
-    /// horizontally for Color (right = warmer). The live preview
-    /// updates while dragging. Tap outside (or Done) to close.
+    /// Square tone/color pad + intensity slider + reset, in the
+    /// bottom black area (replacing the mode selector and shutter
+    /// while open — never a modal over the viewfinder). Drag
+    /// vertically for Tone (up = brighter), drag horizontally for
+    /// Color (right = warmer). The live preview updates while
+    /// dragging. The tone/color/intensity values show at the top of
+    /// the screen while adjusting (see body).
+    /// The pad is 180x180 — a 260 pt pad cannot fit the measured
+    /// bottom black area (210 pt) without covering the preview.
     private var styleCustomizePad: some View {
-        VStack(spacing: 14) {
-            Text("Customize — \(manager.selectedStyle.name)")
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(.white)
-
+        VStack(spacing: 10) {
             // 2D pad: horizontal cool -> warm, vertical dark -> light.
             ZStack {
                 LinearGradient(
@@ -704,17 +890,17 @@ struct CameraView: View {
                     .frame(width: 22, height: 22)
                     .shadow(color: .black.opacity(0.4), radius: 3)
                     .position(
-                        x: (manager.styleColor + 1) / 2 * 260,
-                        y: (1 - manager.styleTone) / 2 * 260
+                        x: (manager.styleColor + 1) / 2 * 180,
+                        y: (1 - manager.styleTone) / 2 * 180
                     )
             }
-            .frame(width: 260, height: 260)
+            .frame(width: 180, height: 180)
             .clipShape(RoundedRectangle(cornerRadius: 14))
             .gesture(
                 DragGesture(minimumDistance: 0)
                     .onChanged { value in
-                        manager.styleColor = min(max((value.location.x / 260) * 2 - 1, -1), 1)
-                        manager.styleTone = min(max(1 - (value.location.y / 260) * 2, -1), 1)
+                        manager.styleColor = min(max((value.location.x / 180) * 2 - 1, -1), 1)
+                        manager.styleTone = min(max(1 - (value.location.y / 180) * 2, -1), 1)
                     }
             )
 
@@ -730,13 +916,17 @@ struct CameraView: View {
                     .foregroundStyle(.white)
                     .frame(width: 40, alignment: .trailing)
             }
+            .padding(.horizontal, 20)
 
             HStack {
-                Button("Reset") {
-                    manager.resetStyleAdjustments()
+                // Circular-arrow reset, like the real Camera app.
+                Button { manager.resetStyleAdjustments() } label: {
+                    Image(systemName: "arrow.counterclockwise")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(Color.cameraYellow)
+                        .frame(width: 36, height: 36)
+                        .background(Color.white.opacity(0.15), in: Circle())
                 }
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(Color.cameraYellow)
                 .buttonStyle(.plain)
                 Spacer()
                 Button("Done") {
@@ -749,24 +939,19 @@ struct CameraView: View {
                 .background(Color.cameraYellow, in: Capsule())
                 .buttonStyle(.plain)
             }
+            .padding(.horizontal, 20)
         }
-        .padding(20)
-        .background(Color(white: 0.12), in: RoundedRectangle(cornerRadius: 18))
-        .padding(.horizontal, 28)
     }
 
+    /// Exposure slider: sun icon + horizontal track, no permanent
+    /// numeric label (the value shows only while adjusting, in the
+    /// real Camera app).
     private var exposureSlider: some View {
         HStack(spacing: 12) {
             Image(systemName: "sun.min.fill")
                 .foregroundStyle(.white.opacity(0.7))
             Slider(value: $manager.exposure, in: -2...2, step: 0.1)
                 .tint(Color.cameraYellow)
-            Image(systemName: "sun.max.fill")
-                .foregroundStyle(.white.opacity(0.7))
-            Text(String(format: "%+.1f", manager.exposure))
-                .font(.system(size: 13, weight: .semibold, design: .monospaced))
-                .foregroundStyle(.white)
-                .frame(width: 38, alignment: .trailing)
         }
         .padding(.horizontal, 28)
         .onChange(of: manager.exposure) { _, _ in manager.applyExposure() }
@@ -848,34 +1033,93 @@ struct CameraView: View {
         if manager.mode.isVideoFamily {
             manager.toggleRecording()
         } else {
-            // Photo: white flash only in Phase 1 (no capture yet).
-            withAnimation(.easeOut(duration: 0.12)) { photoFlash = true }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-                withAnimation(.easeOut(duration: 0.2)) { photoFlash = false }
+            manager.capturePhoto()
+        }
+    }
+}
+
+// MARK: - Live style thumbnail tile
+
+/// One 62x62 picker tile: the live scene through the style's filter
+/// when available, a dark tile until the first frame renders.
+private struct StyleThumbnailTile: View {
+    let style: PhotoStyle
+    @ObservedObject var provider: StyleThumbnailProvider
+    let isSelected: Bool
+
+    var body: some View {
+        Group {
+            if let image = provider.thumbnails[style.id] {
+                Image(uiImage: image)
+                    .resizable()
+                    .frame(width: 62, height: 62)
+            } else {
+                RoundedRectangle(cornerRadius: 9)
+                    .fill(Color(white: 0.22))
+                    .frame(width: 62, height: 62)
             }
         }
+        .clipShape(RoundedRectangle(cornerRadius: 9))
+        .overlay(
+            RoundedRectangle(cornerRadius: 9)
+                .stroke(
+                    isSelected ? Color.cameraYellow : Color.white.opacity(0.25),
+                    lineWidth: isSelected ? 2.5 : 1
+                )
+        )
+    }
+}
+
+// MARK: - Zoom pill button
+
+/// One zoom pill: dark circle, white text, the active pill yellow.
+/// Tap to switch lenses; long-press for the radial zoom dial.
+private struct ZoomPillButton: View {
+    @ObservedObject var manager: CameraManager
+    let factor: Double
+
+    private var isActive: Bool { abs(manager.zoomFactor - factor) < 0.01 }
+
+    var body: some View {
+        Button { manager.selectZoomPill(factor) } label: {
+            Text(CameraManager.zoomLabel(for: factor))
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(isActive ? Color.cameraYellow : .white)
+                .frame(width: 46, height: 46)
+                .background(
+                    Circle().fill(Color.black.opacity(0.45))
+                )
+        }
+        .buttonStyle(.plain)
+        .simultaneousGesture(
+            LongPressGesture(minimumDuration: 0.5)
+                .onEnded { _ in manager.pokeZoomDial() }
+        )
     }
 }
 
 // MARK: - Zoom dial
 
-/// Semicircular zoom dial over the lower viewfinder, as in the real
-/// Camera app: an arc with tick marks, the current zoom in yellow with
-/// a yellow pointer triangle, and focal-length labels (26 MM / 52 MM).
-/// Drag horizontally to adjust the zoom (0.5x–10x, log scale); the
-/// dial hides shortly after the last adjustment.
+/// Semicircular zoom dial, as in the real Camera app: an arc with
+/// tick marks, the current zoom in yellow with a yellow pointer
+/// triangle, and focal-length labels. Drag horizontally to adjust
+/// the zoom (log scale, within the device's real range); the dial
+/// hides shortly after the last adjustment. It appears ONLY on
+/// long-press of a zoom pill — never as the main zoom control.
+/// (Its exact long-press look is unverified from the references;
+/// this is a simple reasonable dial.)
 struct ZoomDialView: View {
     @ObservedObject var manager: CameraManager
     @State private var dragStartFactor: Double?
 
-    private static let minLog = log2(0.5)    // -1
-    private static let maxLog = log2(10.0)   // ~3.32
+    private var minLog: Double { log2(max(manager.minZoomFactor, 0.1)) }
+    private var maxLog: Double { log2(max(manager.maxZoomFactor, manager.minZoomFactor * 2)) }
     private static let startAngle = -154.0   // degrees
     private static let sweep = 128.0         // degrees
 
     private func angle(for factor: Double) -> Double {
-        let clamped = min(max(factor, 0.5), 10)
-        let t = (log2(clamped) - Self.minLog) / (Self.maxLog - Self.minLog)
+        let clamped = min(max(factor, manager.minZoomFactor), manager.maxZoomFactor)
+        let t = (log2(clamped) - minLog) / (maxLog - minLog)
         return Self.startAngle + t * Self.sweep
     }
 
@@ -900,10 +1144,11 @@ struct ZoomDialView: View {
             context.stroke(arc, with: .color(.white.opacity(0.9)), lineWidth: 1.5)
 
             // Tick marks (log-spaced, quarter-octave steps).
-            var z = 0.5
-            while z <= 10.001 {
+            var z = manager.minZoomFactor
+            while z <= manager.maxZoomFactor * 1.001 {
                 let a = angle(for: z)
-                let major = [0.5, 1.0, 2.0, 5.0, 10.0].contains(where: { abs($0 - z) < 0.02 })
+                let major = manager.zoomPills.contains(where: { abs($0 - z) < 0.02 })
+                    || abs(z - manager.maxZoomFactor) < 0.02
                 let len: CGFloat = major ? 18 : 10
                 var tick = Path()
                 tick.move(to: point(angleDegrees: a, r: radius))
@@ -917,10 +1162,10 @@ struct ZoomDialView: View {
             }
 
             // Number labels (hidden when the current zoom sits on them).
-            for (value, text) in [(1.0, "1"), (2.0, "2"), (10.0, "10")] {
+            for value in manager.zoomPills {
                 if abs(log2(value) - log2(manager.zoomFactor)) > 0.2 {
                     context.draw(
-                        Text(text)
+                        Text(CameraManager.zoomLabel(for: value).replacingOccurrences(of: "×", with: ""))
                             .font(.system(size: 17, weight: .semibold))
                             .foregroundColor(.white),
                         at: point(angleDegrees: angle(for: value), r: radius - 34)
@@ -928,14 +1173,16 @@ struct ZoomDialView: View {
                 }
             }
 
-            // Focal-length labels.
+            // Focal-length labels (approximate: 26 mm wide, 52 mm 2x).
             for (value, text) in [(1.0, "26 MM"), (2.0, "52 MM")] {
-                context.draw(
-                    Text(text)
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundColor(.white.opacity(0.75)),
-                    at: point(angleDegrees: angle(for: value), r: radius - 56)
-                )
+                if value >= manager.minZoomFactor && value <= manager.maxZoomFactor {
+                    context.draw(
+                        Text(text)
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundColor(.white.opacity(0.75)),
+                        at: point(angleDegrees: angle(for: value), r: radius - 56)
+                    )
+                }
             }
 
             // Current zoom: yellow pointer triangle on the arc (tip

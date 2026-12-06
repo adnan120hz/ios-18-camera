@@ -67,6 +67,7 @@ struct CameraPreviewView: UIViewRepresentable {
         private var mtkView: MTKView?
         private var context: CIContext?
         private var commandQueue: MTLCommandQueue?
+        private var frameCounter = 0
 
         init(manager: CameraManager) {
             self.manager = manager
@@ -123,7 +124,25 @@ struct CameraPreviewView: UIViewRepresentable {
                     : image.oriented(.right)
             }
 
+            // The unstyled source, kept for the live style thumbnails.
+            let sourceImage = image
+
             image = applyStyle(to: image, params: snapshot.params)
+
+            // Hand a small downscaled copy of the UNSTYLED frame to the
+            // live style thumbnails (every 15th frame, only while the
+            // picker is open). The render is at the downscaled extent,
+            // so it costs almost nothing.
+            frameCounter += 1
+            if frameCounter % 15 == 0,
+               manager.styleThumbnails.isActive,
+               let context {
+                let s = min(1.0, 160.0 / max(sourceImage.extent.width, 1))
+                let small = sourceImage.transformed(by: CGAffineTransform(scaleX: s, y: s))
+                if let cg = context.createCGImage(small, from: small.extent) {
+                    manager.styleThumbnails.offerSource(cg)
+                }
+            }
 
             let dw = mtkView.drawableSize.width
             let dh = mtkView.drawableSize.height
@@ -157,29 +176,10 @@ struct CameraPreviewView: UIViewRepresentable {
         // MARK: - Style filter chain
 
         /// Temperature/tint (warmth) then saturation/brightness/
-        /// contrast. Skips a filter entirely when its parameters are
-        /// at identity, so Standard costs nothing.
+        /// contrast — the shared StyleFilterParams chain (one filter
+        /// implementation for preview, thumbnails and saved photos).
         private func applyStyle(to image: CIImage, params: StyleFilterParams) -> CIImage {
-            var out = image
-            if params.warmth != 0 || params.tint != 0 {
-                let filter = CIFilter(name: "CITemperatureAndTint")
-                filter?.setValue(out, forKey: kCIInputImageKey)
-                filter?.setValue(CIVector(x: 6500, y: 0), forKey: "inputNeutral")
-                filter?.setValue(
-                    CIVector(x: 6500 + CGFloat(params.warmth), y: CGFloat(params.tint)),
-                    forKey: "inputTargetNeutral"
-                )
-                if let result = filter?.outputImage { out = result }
-            }
-            if params.saturation != 1 || params.brightness != 0 || params.contrast != 1 {
-                let filter = CIFilter(name: "CIColorControls")
-                filter?.setValue(out, forKey: kCIInputImageKey)
-                filter?.setValue(Float(params.saturation), forKey: kCIInputSaturationKey)
-                filter?.setValue(Float(params.brightness), forKey: kCIInputBrightnessKey)
-                filter?.setValue(Float(params.contrast), forKey: kCIInputContrastKey)
-                if let result = filter?.outputImage { out = result }
-            }
-            return out
+            params.applied(to: image)
         }
     }
 }

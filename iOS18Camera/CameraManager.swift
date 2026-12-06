@@ -51,29 +51,44 @@ enum FlashMode: String, CaseIterable {
     }
 }
 
-enum ZoomLevel: String, CaseIterable {
-    case half = "0.5"
-    case one = "1"
-    case two = "2"
+// MARK: - Formats (real, changeable — never hardcoded labels)
 
-    var factor: CGFloat {
-        switch self {
-        case .half: return 0.5
-        case .one: return 1.0
-        case .two: return 2.0
-        }
-    }
+/// One selectable video format: resolution + frame rate. The top-bar
+/// label always reads from the selected choice, never a hardcoded
+/// string. `width`/`height` are the landscape frame dimensions used
+/// to find a matching device format.
+struct VideoFormatChoice: Identifiable, Hashable {
+    let id: String
+    let label: String
+    let preset: AVCaptureSession.Preset
+    let fps: Double
+    let width: Int
+    let height: Int
+}
+
+/// One selectable photo size, from the device's own
+/// supportedMaxPhotoDimensions (12 MP on iPhone 14, up to 48 MP on
+/// the 15/16 Pro wide camera).
+struct PhotoFormatChoice: Identifiable, Hashable {
+    let id: String
+    let label: String
+    let dimensions: CMVideoDimensions
 }
 
 // MARK: - Manager
 
-/// Holds the camera UI state and the AVCaptureSession for the live preview.
-/// Phase 1: UI + live preview only. No photo/video capture yet.
+/// Holds the camera UI state and the AVCaptureSession for the live
+/// preview. Phase 1.2 + Photographic Styles + the full overhaul:
+/// per-mode geometry (measured from the real Camera app), zoom pills
+/// per iPhone series, real changeable formats, tap-to-focus / AE-AF
+/// lock, Action Mode, macro, timer countdown. Photo/video capture is
+/// Phase 2 (capturePhoto / toggleRecording are wired to the outputs
+/// there); in this file they only drive the shutter flash / timer.
 final class CameraManager: NSObject, ObservableObject {
     // UI state
     @Published var mode: CameraMode = .photo
     @Published var flashMode: FlashMode = .auto
-    @Published var livePhotoOn = false
+    @Published var livePhotoOn = true
     @Published var zoomFactor: Double = 1.0
     @Published var showZoomDial = false
     @Published var portraitLighting = 0
@@ -85,9 +100,16 @@ final class CameraManager: NSObject, ObservableObject {
         didSet { publishFilterSnapshot() }
     }
     @Published var aspectRatio = "4:3"
-    @Published var nightModeOn = false
     @Published var timerSeconds = 0 // 0 = Off, otherwise 3 / 5 / 10
     @Published var exposure: Double = 0
+
+    /// Zoom pills for the current device + mode (e.g. 0.5x/1x on
+    /// iPhone 14, 0.5x/1x/2x/5x on 15/16 Pro Max). The pill row is the
+    /// only zoom control on screen; the radial dial appears only on
+    /// long-press of a pill.
+    @Published var zoomPills: [Double] = [0.5, 1.0]
+    @Published var minZoomFactor = 0.5
+    @Published var maxZoomFactor = 5.0
 
     // MARK: Photographic Styles (iPhone 16 generation on every device)
 
@@ -119,9 +141,13 @@ final class CameraManager: NSObject, ObservableObject {
         }
     }
     /// Styles picker strip open (replaces the mode selector).
-    @Published var stylesPickerOpen = false
-    /// Customize tone/color pad open (overlay over the viewfinder).
+    @Published var stylesPickerOpen = false {
+        didSet { styleThumbnails.setActive(stylesPickerOpen) }
+    }
+    /// Customize tone/color pad open (in the bottom black area).
     @Published var customizePadOpen = false
+    /// Live thumbnails for the picker strip (one per style).
+    let styleThumbnails = StyleThumbnailProvider()
 
     /// The selected style (Standard when the saved id is unknown).
     var selectedStyle: PhotoStyle { PhotoStyle.byID(selectedStyleID) }
@@ -131,11 +157,14 @@ final class CameraManager: NSObject, ObservableObject {
 
     /// Resolved style parameters for the live preview, from the
     /// selected style + pad offsets, scaled by the intensity slider.
-    /// Consumed by the filter snapshot (publishFilterSnapshot), which
-    /// the Metal-filtered preview reads per frame — never by the
-    /// capture queue directly.
+    /// Styles apply ONLY in Photo/Portrait — in every other mode the
+    /// preview (and the saved photo) uses identity params, like the
+    /// real Camera app. Consumed by the filter snapshot
+    /// (publishFilterSnapshot), which the Metal-filtered preview reads
+    /// per frame — never by the capture queue directly.
     var styleParams: StyleFilterParams {
-        StyleFilterParams.resolved(
+        guard mode == .photo || mode == .portrait else { return .identity }
+        return StyleFilterParams.resolved(
             for: selectedStyle, tone: styleTone, color: styleColor, intensity: styleIntensity
         )
     }
@@ -164,7 +193,7 @@ final class CameraManager: NSObject, ObservableObject {
     /// Recompute the snapshot from the current style inputs and camera
     /// side. Main thread only (it reads @Published state). Called
     /// from the style inputs' didSet, from isFrontCamera's didSet,
-    /// and once from init.
+    /// from setMode, and once from init.
     private func publishFilterSnapshot() {
         let snapshot = FilterSnapshot(params: styleParams, isFrontCamera: isFrontCamera)
         filterSnapshotLock.lock()
@@ -175,6 +204,12 @@ final class CameraManager: NSObject, ObservableObject {
     override init() {
         super.init()
         publishFilterSnapshot()
+    }
+
+    deinit {
+        if let old = macroObservedDevice {
+            old.removeObserver(self, forKeyPath: "isMacroMode")
+        }
     }
 
     func selectStyle(_ style: PhotoStyle) {
@@ -207,36 +242,51 @@ final class CameraManager: NSObject, ObservableObject {
 
     private var zoomDialGeneration = 0
 
-    /// Video format label for the top bar (video family only).
+    // MARK: - Formats (selected, persisted)
+
+    @Published var selectedVideoFormatID: String = UserDefaults.standard.string(forKey: "videoFormatID") ?? "4k60" {
+        didSet { UserDefaults.standard.set(selectedVideoFormatID, forKey: "videoFormatID") }
+    }
+    @Published var selectedSloMoFormatID: String = UserDefaults.standard.string(forKey: "sloMoFormatID") ?? "hd240" {
+        didSet { UserDefaults.standard.set(selectedSloMoFormatID, forKey: "sloMoFormatID") }
+    }
+    @Published var selectedCinematicFormatID: String = UserDefaults.standard.string(forKey: "cinematicFormatID") ?? "4k30" {
+        didSet { UserDefaults.standard.set(selectedCinematicFormatID, forKey: "cinematicFormatID") }
+    }
+    /// "4032x3024" style id of the chosen photo size.
+    @Published var selectedPhotoDimensionsID: String = UserDefaults.standard.string(forKey: "photoFormatDims") ?? "4032x3024" {
+        didSet { UserDefaults.standard.set(selectedPhotoDimensionsID, forKey: "photoFormatDims") }
+    }
+    /// "hevc" (HEIF) or "jpeg".
+    @Published var selectedPhotoCodecID: String = UserDefaults.standard.string(forKey: "photoCodec") ?? "hevc" {
+        didSet { UserDefaults.standard.set(selectedPhotoCodecID, forKey: "photoCodec") }
+    }
+
+    /// Video format label for the top bar (video family only). Reads
+    /// from the selected format — never a hardcoded string.
     var formatLabel: String {
         switch mode {
-        case .video: return "4K · 60"
-        case .sloMo: return "HD · 240"
-        case .cinematic, .timeLapse: return "4K · 30"
+        case .video: return resolvedVideoFormat().label
+        case .sloMo: return resolvedSloMoFormat().label
+        case .cinematic: return resolvedCinematicFormat().label
         default: return ""
         }
     }
 
-    /// Current zoom as shown in the zoom indicator and dial
-    /// ("0.5x", "1x", "2x", "3.1x", ...).
-    var zoomFactorString: String {
-        let f = zoomFactor
-        if abs(f - 0.5) < 0.01 { return "0.5x" }
-        if abs(f - 1) < 0.01 { return "1x" }
-        if abs(f - 2) < 0.01 { return "2x" }
-        if f < 10 { return String(format: "%.1fx", f) }
-        return "10x"
-    }
+    /// Current zoom as shown on the pills and dial
+    /// ("0.5x", "1x", "2x", "2.5x", "3x", "5x", "3.1x", ...).
+    var zoomFactorString: String { Self.zoomLabel(for: zoomFactor) }
 
-    /// Portrait width:height of the preview for the selected aspect ratio.
-    /// 4:3 -> 3:4, 16:9 -> 9:16, 1:1 -> 1:1. The preview is sized by this
-    /// (letterboxed for 4:3 and 1:1, taller for 16:9), not full-screen.
-    var portraitAspect: CGFloat {
-        switch aspectRatio {
-        case "16:9": return 9.0 / 16.0
-        case "1:1": return 1.0
-        default: return 3.0 / 4.0
+    static func zoomLabel(for factor: Double) -> String {
+        for pill in [0.5, 1.0, 2.0, 2.5, 3.0, 4.0, 5.0, 8.0] {
+            if abs(factor - pill) < 0.01 {
+                if pill == 0.5 { return "0.5×" }
+                if pill.truncatingRemainder(dividingBy: 1) == 0 { return "\(Int(pill))×" }
+                return String(format: "%.1f×", pill)
+            }
         }
+        if factor < 10 { return String(format: "%.1f×", factor) }
+        return "\(Int(factor))×"
     }
 
     var recordingTimeString: String {
@@ -247,10 +297,287 @@ final class CameraManager: NSObject, ObservableObject {
         return String(format: "%02d:%02d:%02d", h, m, s)
     }
 
-    // Capture session (live preview only in Phase 1)
+    // MARK: - Geometry (measured from the real Camera app, 390x844 pt)
+
+    /// True when the viewfinder is full-bleed (the image fills the
+    /// screen under the controls) rather than a letterboxed box.
+    /// Video family, Pano and Spatial are full-bleed; Photo is a box
+    /// except 16:9 (full-bleed like Video); Portrait is always a 4:3
+    /// box; Photo 1:1 is a square box.
+    var isFullBleedMode: Bool {
+        switch mode {
+        case .video, .sloMo, .cinematic, .timeLapse, .pano, .spatial:
+            return true
+        case .photo:
+            return aspectRatio == "16:9"
+        case .portrait:
+            return false
+        }
+    }
+
+    /// Height of the black top bar: 114 pt for the 4:3 box modes,
+    /// 78 pt for the full-bleed modes. When the controls open in a
+    /// box mode the preview shifts up ~18 pt (and a further ~35 pt
+    /// while the customize pad is open, so the pad fits the bottom
+    /// black area).
+    func topBarHeight(for size: CGSize) -> CGFloat {
+        let scale = size.height / 844
+        var top: CGFloat = (isFullBleedMode ? 78 : 114) * scale
+        if !isFullBleedMode {
+            if controlsExpanded { top -= 18 * scale }
+            if customizePadOpen { top -= 35 * scale }
+        }
+        return max(top, 0)
+    }
+
+    /// Height of the viewfinder: the full remaining height in
+    /// full-bleed modes, the aspect box in box modes (4:3 = width*4/3,
+    /// 1:1 = width).
+    func previewHeight(for size: CGSize) -> CGFloat {
+        if isFullBleedMode { return size.height - topBarHeight(for: size) }
+        if mode == .photo && aspectRatio == "1:1" { return size.width }
+        return size.width * 4 / 3
+    }
+
+    /// The viewfinder rect, top-anchored (never vertically centered).
+    func previewRect(in size: CGSize) -> CGRect {
+        let top = topBarHeight(for: size)
+        return CGRect(x: 0, y: top, width: size.width, height: previewHeight(for: size))
+    }
+
+    // MARK: - Action Mode
+
+    /// Action Mode (running-man) on/off. Only in Video mode; when on,
+    /// stabilization is cinematicExtended and the format caps at 2.8K.
+    @Published var actionModeOn = false
+    /// True when the current device/format supports Action Mode
+    /// (iPhone 14+, except 16e — decided by capability, not by model).
+    @Published var actionModeSupported = false
+
+    func setActionMode(_ on: Bool) {
+        guard on == false || actionModeSupported else { return }
+        actionModeOn = on
+        if on {
+            // Cap the video format at 2.8K (or the highest the device
+            // offers under it) — a 4K selection cannot stay.
+            let choices = videoFormatChoices(for: .video)
+            if !choices.contains(where: { $0.id == selectedVideoFormatID }) {
+                if let cap = choices.max(by: { ($0.width, $0.fps) < ($1.width, $1.fps) }) {
+                    selectedVideoFormatID = cap.id
+                }
+            }
+        }
+        applyModeFormat()
+    }
+
+    private func updateActionModeSupport() {
+        guard let device = videoInput?.device else {
+            actionModeSupported = false
+            return
+        }
+        actionModeSupported = device.activeFormat.isVideoStabilizationModeSupported(.cinematicExtended)
+    }
+
+    // MARK: - Tap-to-focus / AE-AF Lock
+
+    /// Focus point in unit coordinates of the preview view (0...1).
+    @Published var focusPoint: CGPoint?
+    @Published var focusBoxVisible = false
+    @Published var aeafLocked = false
+    private var focusBoxGeneration = 0
+
+    /// Tap the viewfinder: focus + expose on that subject (yellow box
+    /// + sun icon; drag the sun vertically to change exposure).
+    func focus(at unitPoint: CGPoint) {
+        guard let device = videoInput?.device else { return }
+        // The sensor is landscape; in portrait the device point is
+        // (y, 1 - x) — the standard AVCam conversion.
+        let devicePoint = CGPoint(x: unitPoint.y, y: 1 - unitPoint.x)
+        do {
+            try device.lockForConfiguration()
+            if device.isFocusPointOfInterestSupported {
+                device.focusPointOfInterest = devicePoint
+            }
+            if device.isExposurePointOfInterestSupported {
+                device.exposurePointOfInterest = devicePoint
+            }
+            if device.isFocusModeSupported(.autoFocus) {
+                device.focusMode = .autoFocus
+            }
+            if device.isExposureModeSupported(.continuousAutoExposure) {
+                device.exposureMode = .continuousAutoExposure
+            }
+            device.unlockForConfiguration()
+        } catch {
+            // Focus unsupported — state still updates.
+        }
+        focusPoint = unitPoint
+        aeafLocked = false
+        focusBoxVisible = true
+        scheduleFocusBoxHide()
+    }
+
+    /// Long-press the viewfinder: lock focus + exposure where the
+    /// focus box is (on-screen "AE/AF LOCK" until released by tapping
+    /// elsewhere).
+    func lockFocusAndExposure() {
+        guard let device = videoInput?.device else { return }
+        let point = focusPoint ?? CGPoint(x: 0.5, y: 0.5)
+        let devicePoint = CGPoint(x: point.y, y: 1 - point.x)
+        do {
+            try device.lockForConfiguration()
+            if device.isFocusPointOfInterestSupported {
+                device.focusPointOfInterest = devicePoint
+            }
+            if device.isExposurePointOfInterestSupported {
+                device.exposurePointOfInterest = devicePoint
+            }
+            if device.isFocusModeSupported(.locked) {
+                device.focusMode = .locked
+            }
+            if device.isExposureModeSupported(.locked) {
+                device.exposureMode = .locked
+            }
+            device.unlockForConfiguration()
+        } catch {
+            // Lock unsupported — state still updates.
+        }
+        focusPoint = point
+        aeafLocked = true
+        focusBoxVisible = true
+    }
+
+    /// Tap elsewhere after a lock: back to continuous focus/exposure.
+    func unlockFocusAndExposure() {
+        guard let device = videoInput?.device else { return }
+        do {
+            try device.lockForConfiguration()
+            if device.isFocusModeSupported(.continuousAutoFocus) {
+                device.focusMode = .continuousAutoFocus
+            }
+            if device.isExposureModeSupported(.continuousAutoExposure) {
+                device.exposureMode = .continuousAutoExposure
+            }
+            device.unlockForConfiguration()
+        } catch {
+            // Unlock unsupported — state still updates.
+        }
+        aeafLocked = false
+        focusBoxVisible = false
+    }
+
+    private func scheduleFocusBoxHide() {
+        focusBoxGeneration += 1
+        let generation = focusBoxGeneration
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in
+            guard let self, self.focusBoxGeneration == generation, !self.aeafLocked else { return }
+            self.focusBoxVisible = false
+        }
+    }
+
+    // MARK: - Timer countdown
+
+    @Published var countdownRemaining = 0
+    @Published var countdownActive = false
+    private var countdownTimer: Timer?
+
+    /// Shutter with a timer: count down in the viewfinder, then take
+    /// the photo. Without a timer the photo is taken immediately.
+    func capturePhoto() {
+        if timerSeconds > 0 && !countdownActive {
+            countdownRemaining = timerSeconds
+            countdownActive = true
+            countdownTimer?.invalidate()
+            countdownTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+                guard let self else { return }
+                if self.countdownRemaining > 1 {
+                    self.countdownRemaining -= 1
+                } else {
+                    self.countdownTimer?.invalidate()
+                    self.countdownTimer = nil
+                    self.countdownActive = false
+                    self.capturePhotoNow()
+                }
+            }
+            return
+        }
+        capturePhotoNow()
+    }
+
+    /// The actual capture. Phase 2 wires this to AVCapturePhotoOutput
+    /// (saves to Photos); here it only pulses the shutter flash.
+    func capturePhotoNow() {
+        capturePulse += 1
+    }
+
+    /// Incremented on every capture so the view can play the shutter
+    /// flash (and, in Phase 2, the capture itself).
+    @Published var capturePulse = 0
+
+    // MARK: - Macro
+
+    /// True while the camera is actually in macro mode (flower icon).
+    @Published var macroActive = false
+    private weak var macroObservedDevice: AVCaptureDevice?
+
+    /// Enable automatic macro switching on the given device and watch
+    /// its live macro state. The isMacroMode key is only observed when
+    /// the device actually has it — otherwise the icon simply never
+    /// appears (never faked).
+    private func setupMacro(for device: AVCaptureDevice) {
+        if let old = macroObservedDevice {
+            old.removeObserver(self, forKeyPath: "isMacroMode")
+            macroObservedDevice = nil
+        }
+        macroActive = false
+        do {
+            try device.lockForConfiguration()
+            if device.isAutoMacroEnabled == false {
+                device.isAutoMacroEnabled = true
+            }
+            device.unlockForConfiguration()
+        } catch {
+            // Auto-macro unsupported on this device.
+        }
+        guard device.responds(to: NSSelectorFromString("isMacroMode")) else { return }
+        device.addObserver(self, forKeyPath: "isMacroMode", options: [.new], context: nil)
+        macroObservedDevice = device
+    }
+
+    override func observeValue(
+        forKeyPath keyPath: String?,
+        of object: Any?,
+        change: [NSKeyValueChangeKey: Any]?,
+        context: UnsafeMutableRawPointer?
+    ) {
+        if keyPath == "isMacroMode" {
+            let active = (change?[.newKey] as? Bool) ?? false
+            DispatchQueue.main.async { self.macroActive = active }
+        } else {
+            super.observeValue(forKeyPath: keyPath, of: object, change: change, context: context)
+        }
+    }
+
+    /// The flower button turns automatic macro off (tapping it again
+    /// in the real app re-enables it — here it just turns it off and
+    /// the icon hides).
+    func setMacroEnabled(_ enabled: Bool) {
+        guard let device = videoInput?.device else { return }
+        do {
+            try device.lockForConfiguration()
+            device.isAutoMacroEnabled = enabled
+            device.unlockForConfiguration()
+        } catch {
+            // Auto-macro unsupported — state still updates.
+        }
+        if !enabled { macroActive = false }
+    }
+
+    // Capture session (live preview; photo/video capture is Phase 2)
     let session = AVCaptureSession()
     private var videoInput: AVCaptureDeviceInput?
     private var recordingTimer: Timer?
+    private let sessionQueue = DispatchQueue(label: "com.adnan120hz.camera.session")
 
     /// Video data output feeding the filtered live preview
     /// (AVCaptureVideoPreviewLayer cannot take a CIFilter, so the
@@ -306,21 +633,20 @@ final class CameraManager: NSObject, ObservableObject {
 
     private func startSession() {
         guard !session.isRunning else { return }
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+        sessionQueue.async { [weak self] in
             guard let self else { return }
-            // .high (1280x720) — the filtered live preview renders every
-            // frame through Core Image; full-sensor .photo frames would
-            // be wasted work for the viewfinder. Phase 2 capture will
-            // reconfigure the session when it needs full resolution.
-            self.session.sessionPreset = .high
             self.session.beginConfiguration()
             if self.videoInput == nil {
                 let position: AVCaptureDevice.Position = self.isFrontCamera ? .front : .back
-                if let device = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: position),
+                let device = position == .back
+                    ? self.backInputDevice
+                    : AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .front)
+                if let device,
                    let input = try? AVCaptureDeviceInput(device: device),
                    self.session.canAddInput(input) {
                     self.session.addInput(input)
                     self.videoInput = input
+                    self.setupMacro(for: device)
                 }
             }
             if self.videoOutput == nil {
@@ -348,16 +674,259 @@ final class CameraManager: NSObject, ObservableObject {
             }
             self.session.commitConfiguration()
             self.session.startRunning()
+            // The session is up: apply the mode's real format and the
+            // zoom pills for this device.
+            self.applyModeFormat()
+            DispatchQueue.main.async {
+                self.backZoomPillsCache = self.computeBackZoomPills()
+                self.recomputeZoomPills()
+                self.updateActionModeSupport()
+            }
         }
     }
 
     func stop() {
         recordingTimer?.invalidate()
         recordingTimer = nil
+        countdownTimer?.invalidate()
+        countdownTimer = nil
         if session.isRunning {
-            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            sessionQueue.async { [weak self] in
                 self?.session.stopRunning()
             }
+        }
+    }
+
+    // MARK: - Format resolution (device capability, never hardcoded)
+
+    /// The back camera's input device: the best virtual device
+    /// available (triple > dual-wide > dual > wide), so iOS switches
+    /// physical lenses itself at the switch-over zoom factors.
+    private var backInputDevice: AVCaptureDevice? {
+        AVCaptureDevice.default(.builtInTripleCamera, for: .video, position: .back)
+            ?? AVCaptureDevice.default(.builtInDualWideCamera, for: .video, position: .back)
+            ?? AVCaptureDevice.default(.builtInDualCamera, for: .video, position: .back)
+            ?? AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back)
+    }
+
+    /// Video format candidates for a mode, filtered by what the
+    /// current video device actually supports (matching frame
+    /// dimensions + a frame-rate range that covers the fps, and a
+    /// session preset the session accepts).
+    func videoFormatChoices(for mode: CameraMode) -> [VideoFormatChoice] {
+        guard let device = videoInput?.device else { return [] }
+        let candidates: [VideoFormatChoice]
+        switch mode {
+        case .sloMo:
+            candidates = Self.sloMoCandidates
+        case .cinematic:
+            candidates = Self.cinematicCandidates
+        case .video:
+            candidates = Self.videoCandidates
+        default:
+            return []
+        }
+        var out: [VideoFormatChoice] = []
+        for choice in candidates {
+            // Action Mode caps the format at 2.8K — 4K is not offered.
+            if mode == .video && actionModeOn && choice.width > 2816 { continue }
+            guard session.canSetSessionPreset(choice.preset) else { continue }
+            let supported = device.formats.contains { format in
+                let dims = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
+                return dims.width == Int32(choice.width)
+                    && dims.height == Int32(choice.height)
+                    && format.videoSupportedFrameRateRanges.contains { $0.maxFrameRate >= Float64(choice.fps) }
+            }
+            if supported { out.append(choice) }
+        }
+        // Action Mode's 2.8K entry: a device format around 2816x1584,
+        // selected through .inputPriority (no session preset for it).
+        if mode == .video && actionModeOn {
+            let has2K8 = device.formats.contains { format in
+                let dims = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
+                return dims.width >= 2700 && dims.width <= 2900
+                    && dims.height == dims.width * 9 / 16
+                    && format.videoSupportedFrameRateRanges.contains { $0.maxFrameRate >= 60 }
+            }
+            if has2K8 {
+                out.append(VideoFormatChoice(id: "2k8-60", label: "2.8K · 60", preset: .inputPriority, fps: 60, width: 2816, height: 1584))
+            }
+        }
+        return out.sorted { ($0.width, $0.fps) < ($1.width, $1.fps) }
+    }
+
+    /// The selected video format, falling back to the best the device
+    /// offers when the saved one is not supported (e.g. after a
+    /// camera switch to the front camera). Before the session starts
+    /// the saved selection itself is the label — never a different
+    /// hardcoded fallback.
+    func resolvedVideoFormat() -> VideoFormatChoice {
+        let choices = videoFormatChoices(for: .video)
+        if let match = choices.first(where: { $0.id == selectedVideoFormatID }) { return match }
+        if choices.isEmpty, let saved = Self.videoCandidates.first(where: { $0.id == selectedVideoFormatID }) {
+            return saved
+        }
+        return choices.max(by: { ($0.width, $0.fps) < ($1.width, $1.fps) })
+            ?? Self.videoCandidates.first(where: { $0.id == "hd30" })!
+    }
+
+    func resolvedSloMoFormat() -> VideoFormatChoice {
+        let choices = videoFormatChoices(for: .sloMo)
+        if let match = choices.first(where: { $0.id == selectedSloMoFormatID }) { return match }
+        if choices.isEmpty, let saved = Self.sloMoCandidates.first(where: { $0.id == selectedSloMoFormatID }) {
+            return saved
+        }
+        return choices.max(by: { $0.fps < $1.fps })
+            ?? Self.sloMoCandidates.first(where: { $0.id == "hd240" })!
+    }
+
+    func resolvedCinematicFormat() -> VideoFormatChoice {
+        let choices = videoFormatChoices(for: .cinematic)
+        if let match = choices.first(where: { $0.id == selectedCinematicFormatID }) { return match }
+        if choices.isEmpty, let saved = Self.cinematicCandidates.first(where: { $0.id == selectedCinematicFormatID }) {
+            return saved
+        }
+        return choices.first
+            ?? Self.cinematicCandidates.first(where: { $0.id == "4k30" })!
+    }
+
+    /// All video format candidates (unfiltered — the device filter in
+    /// videoFormatChoices decides which are actually offered).
+    private static let videoCandidates: [VideoFormatChoice] = [
+        VideoFormatChoice(id: "720p30", label: "720p · 30", preset: .hd1280x720, fps: 30, width: 1280, height: 720),
+        VideoFormatChoice(id: "hd30", label: "HD · 30", preset: .hd1920x1080, fps: 30, width: 1920, height: 1080),
+        VideoFormatChoice(id: "hd60", label: "HD · 60", preset: .hd1920x1080, fps: 60, width: 1920, height: 1080),
+        VideoFormatChoice(id: "hd120", label: "HD · 120", preset: .hd1920x1080, fps: 120, width: 1920, height: 1080),
+        VideoFormatChoice(id: "hd240", label: "HD · 240", preset: .hd1920x1080, fps: 240, width: 1920, height: 1080),
+        VideoFormatChoice(id: "4k24", label: "4K · 24", preset: .hd4K3840x2160, fps: 24, width: 3840, height: 2160),
+        VideoFormatChoice(id: "4k25", label: "4K · 25", preset: .hd4K3840x2160, fps: 25, width: 3840, height: 2160),
+        VideoFormatChoice(id: "4k30", label: "4K · 30", preset: .hd4K3840x2160, fps: 30, width: 3840, height: 2160),
+        VideoFormatChoice(id: "4k60", label: "4K · 60", preset: .hd4K3840x2160, fps: 60, width: 3840, height: 2160),
+        VideoFormatChoice(id: "4k120", label: "4K · 120", preset: .hd4K3840x2160, fps: 120, width: 3840, height: 2160),
+    ]
+
+    private static let sloMoCandidates: [VideoFormatChoice] = [
+        VideoFormatChoice(id: "hd120", label: "HD · 120", preset: .hd1920x1080, fps: 120, width: 1920, height: 1080),
+        VideoFormatChoice(id: "hd240", label: "HD · 240", preset: .hd1920x1080, fps: 240, width: 1920, height: 1080),
+    ]
+
+    private static let cinematicCandidates: [VideoFormatChoice] = [
+        VideoFormatChoice(id: "4k30", label: "4K · 30", preset: .hd4K3840x2160, fps: 30, width: 3840, height: 2160),
+        VideoFormatChoice(id: "hd30", label: "HD · 30", preset: .hd1920x1080, fps: 30, width: 1920, height: 1080),
+    ]
+
+    /// Photo sizes the back wide camera actually supports (12 MP on
+    /// iPhone 14, 12/24/48 MP on the 15/16 Pro wide camera).
+    func photoFormatChoices() -> [PhotoFormatChoice] {
+        guard let wide = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back) else { return [] }
+        var dims: [CMVideoDimensions] = []
+        for format in wide.formats {
+            for d in format.supportedMaxPhotoDimensions {
+                if !dims.contains(where: { $0.width == d.width && $0.height == d.height }) {
+                    dims.append(d)
+                }
+            }
+        }
+        dims.sort { $0.width * $0.height > $1.width * $1.height }
+        return dims.map { d in
+            let mp = Int(round(Double(d.width * d.height) / 1_000_000))
+            return PhotoFormatChoice(id: "\(d.width)x\(d.height)", label: "\(mp) MP", dimensions: d)
+        }
+    }
+
+    /// The selected photo size, falling back to the largest the device
+    /// offers when the saved one is not supported.
+    func resolvedPhotoFormat() -> PhotoFormatChoice? {
+        let choices = photoFormatChoices()
+        if let match = choices.first(where: { $0.id == selectedPhotoDimensionsID }) { return match }
+        return choices.first
+    }
+
+    func setVideoFormat(_ choice: VideoFormatChoice, for mode: CameraMode) {
+        switch mode {
+        case .video: selectedVideoFormatID = choice.id
+        case .sloMo: selectedSloMoFormatID = choice.id
+        case .cinematic: selectedCinematicFormatID = choice.id
+        default: return
+        }
+        applyModeFormat()
+    }
+
+    func setPhotoFormat(_ choice: PhotoFormatChoice) {
+        selectedPhotoDimensionsID = choice.id
+        applyModeFormat()
+    }
+
+    func setPhotoCodec(hevc: Bool) {
+        selectedPhotoCodecID = hevc ? "hevc" : "jpeg"
+    }
+
+    /// Reconfigure the session for the current mode + selected
+    /// formats. Runs on the session queue (begin/commitConfiguration).
+    /// Photo/Portrait use the .photo preset (full sensor resolution
+    /// for capture; the preview renders at drawable size, so the
+    /// extra pixels cost sampling, not a full-res filter pass).
+    /// Video modes use the selected format's preset + active format +
+    /// frame durations. Time-Lapse / Pano / Spatial record 1080p30.
+    func applyModeFormat() {
+        sessionQueue.async { [weak self] in
+            guard let self, let device = self.videoInput?.device else { return }
+            self.session.beginConfiguration()
+            defer { self.session.commitConfiguration() }
+            switch self.mode {
+            case .photo, .portrait:
+                self.session.sessionPreset = .photo
+            case .video:
+                self.applyVideoFormatChoice(self.resolvedVideoFormat(), device: device)
+            case .sloMo:
+                self.applyVideoFormatChoice(self.resolvedSloMoFormat(), device: device)
+            case .cinematic:
+                self.applyVideoFormatChoice(self.resolvedCinematicFormat(), device: device)
+            case .timeLapse, .pano, .spatial:
+                self.applyVideoFormatChoice(
+                    VideoFormatChoice(id: "hd30", label: "HD · 30", preset: .hd1920x1080, fps: 30, width: 1920, height: 1080),
+                    device: device
+                )
+            }
+        }
+    }
+
+    /// Apply one video format choice: session preset first, then the
+    /// matching device format + frame durations + stabilization.
+    /// (Setting the preset first keeps the active format compatible
+    /// with it; .inputPriority leaves the format authoritative, which
+    /// is how the 2.8K Action Mode format is selected.)
+    private func applyVideoFormatChoice(_ choice: VideoFormatChoice, device: AVCaptureDevice) {
+        if choice.preset != .inputPriority {
+            session.sessionPreset = choice.preset
+        } else {
+            session.sessionPreset = .inputPriority
+        }
+        let format = device.formats.first { fmt in
+            let dims = CMVideoFormatDescriptionGetDimensions(fmt.formatDescription)
+            if choice.width == 2816 {
+                return dims.width >= 2700 && dims.width <= 2900
+                    && fmt.videoSupportedFrameRateRanges.contains { $0.maxFrameRate >= Float64(choice.fps) }
+            }
+            return dims.width == Int32(choice.width)
+                && dims.height == Int32(choice.height)
+                && fmt.videoSupportedFrameRateRanges.contains { $0.maxFrameRate >= Float64(choice.fps) }
+        }
+        guard let format else { return }
+        do {
+            try device.lockForConfiguration()
+            device.activeFormat = format
+            let duration = CMTime(value: 1, timescale: CMTimeScale(choice.fps))
+            device.activeVideoMinFrameDuration = duration
+            device.activeVideoMaxFrameDuration = duration
+            if actionModeOn && mode == .video && format.isVideoStabilizationModeSupported(.cinematicExtended) {
+                device.activeVideoStabilizationMode = .cinematicExtended
+            } else if format.isVideoStabilizationModeSupported(.auto) {
+                device.activeVideoStabilizationMode = .auto
+            }
+            device.unlockForConfiguration()
+        } catch {
+            // Format switch unsupported — the preset still applies.
         }
     }
 
@@ -377,32 +946,88 @@ final class CameraManager: NSObject, ObservableObject {
             flashMode = newMode.isVideoFamily ? .off : .auto
         }
         mode = newMode
+        publishFilterSnapshot() // styles are photo/portrait only
+        applyModeFormat()
+        recomputeZoomPills()
+        updateActionModeSupport()
     }
 
-    func setZoom(_ level: ZoomLevel) {
-        setZoomFactor(level.factor)
-    }
+    /// Zoom pills for the back camera, from the device's real lenses:
+    /// 0.5x when an ultra-wide lens exists, 1x, then one pill per
+    /// telephoto switch-over factor (2x / 2.5x / 3x / 5x ...). A single
+    /// wide camera with a 48MP sensor (iPhone 16e) gets a 2x sensor-crop
+    /// pill. No hardcoded model list.
+    private var backZoomPillsCache: [Double] = [0.5, 1.0]
 
-    /// Continuous zoom (0.5x–10x), applied to the device and shown on the
-    /// zoom dial, which stays visible briefly after each adjustment.
-    func setZoomFactor(_ factor: Double) {
-        zoomFactor = min(max(factor, 0.5), 10)
-        applyZoom()
-        pokeZoomDial()
-    }
-
-    /// Tap the zoom indicator: cycle 0.5x -> 1x -> 2x -> 0.5x.
-    func cycleZoom() {
-        if zoomFactor < 0.75 {
-            setZoomFactor(1.0)
-        } else if zoomFactor < 1.5 {
-            setZoomFactor(2.0)
-        } else {
-            setZoomFactor(0.5)
+    private func computeBackZoomPills() -> [Double] {
+        let types: [AVCaptureDevice.DeviceType] = [
+            .builtInTripleCamera, .builtInDualCamera, .builtInDualWideCamera,
+            .builtInWideAngleCamera, .builtInUltraWideCamera, .builtInTelephotoCamera,
+        ]
+        let discovery = AVCaptureDevice.DiscoverySession(
+            deviceTypes: types, mediaType: .video, position: .back
+        )
+        let devices = discovery.devices
+        let hasUltraWide = devices.contains { $0.deviceType == .builtInUltraWideCamera }
+            || devices.contains { $0.deviceType == .builtInTripleCamera || $0.deviceType == .builtInDualWideCamera }
+        var pills: [Double] = []
+        if hasUltraWide { pills.append(0.5) }
+        pills.append(1.0)
+        if let input = backInputDevice {
+            for factor in input.virtualDeviceSwitchOverVideoZoomFactors {
+                let value = factor.doubleValue
+                if value > 1.0, !pills.contains(where: { abs($0 - value) < 0.01 }) {
+                    pills.append(value)
+                }
+            }
         }
+        if pills == [1.0],
+           let wide = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back),
+           wide.activeFormat.supportedMaxPhotoDimensions.contains(where: { $0.width >= 7000 }) {
+            pills.append(2.0)
+        }
+        return pills.sorted()
     }
 
-    /// Show the zoom dial, hiding it 1.2 s after the last adjustment.
+    /// Recompute the pill row for the current camera + mode. Portrait
+    /// has no 0.5x pill; Pano is 1x only; the front camera is 1x only.
+    func recomputeZoomPills() {
+        guard let device = videoInput?.device else { return }
+        if isFrontCamera {
+            zoomPills = [1.0]
+            minZoomFactor = 1.0
+            maxZoomFactor = Double(device.maxAvailableVideoZoomFactor)
+        } else {
+            var pills = backZoomPillsCache
+            if mode == .portrait {
+                pills = pills.filter { $0 >= 1.0 }
+            } else if mode == .pano {
+                pills = [1.0]
+            }
+            zoomPills = pills
+            minZoomFactor = backZoomPillsCache.first ?? 1.0
+            maxZoomFactor = Double(device.maxAvailableVideoZoomFactor)
+        }
+        zoomFactor = min(max(zoomFactor, minZoomFactor), maxZoomFactor)
+        applyZoom()
+    }
+
+    /// Continuous zoom, clamped to the current device's real range.
+    /// The radial dial appears only on long-press of a pill — setting
+    /// the zoom never shows it by itself.
+    func setZoomFactor(_ factor: Double) {
+        zoomFactor = min(max(factor, minZoomFactor), maxZoomFactor)
+        applyZoom()
+    }
+
+    /// Tap a zoom pill: jump to that factor (the virtual device
+    /// switches physical lenses itself at the switch-over factors).
+    func selectZoomPill(_ factor: Double) {
+        setZoomFactor(factor)
+    }
+
+    /// Show the zoom dial (long-press on a pill), hiding it 1.2 s
+    /// after the last adjustment.
     func pokeZoomDial() {
         showZoomDial = true
         zoomDialGeneration += 1
@@ -413,12 +1038,17 @@ final class CameraManager: NSObject, ObservableObject {
         }
     }
 
+    func hideZoomDial() {
+        zoomDialGeneration += 1
+        showZoomDial = false
+    }
+
     private func applyZoom() {
         guard let device = videoInput?.device else { return }
         do {
             try device.lockForConfiguration()
             device.videoZoomFactor = min(
-                max(zoomFactor, device.minAvailableVideoZoomFactor),
+                max(CGFloat(zoomFactor), device.minAvailableVideoZoomFactor),
                 device.maxAvailableVideoZoomFactor
             )
             device.unlockForConfiguration()
@@ -427,7 +1057,8 @@ final class CameraManager: NSObject, ObservableObject {
         }
     }
 
-    /// Apply the exposure slider to the device (exposure target bias).
+    /// Apply the exposure slider / sun drag to the device (exposure
+    /// target bias, -2...2 EV).
     func applyExposure() {
         guard let device = videoInput?.device else { return }
         do {
@@ -444,26 +1075,41 @@ final class CameraManager: NSObject, ObservableObject {
         isFrontCamera.toggle()
         guard let currentInput = videoInput else { return }
         let newPosition: AVCaptureDevice.Position = isFrontCamera ? .front : .back
-        guard let device = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: newPosition),
+        let device = newPosition == .back
+            ? backInputDevice
+            : AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .front)
+        guard let device,
               let newInput = try? AVCaptureDeviceInput(device: device) else {
             isFrontCamera.toggle()
             return
         }
-        session.beginConfiguration()
-        session.removeInput(currentInput)
-        if session.canAddInput(newInput) {
-            session.addInput(newInput)
-            videoInput = newInput
-        } else {
-            session.addInput(currentInput)
-            isFrontCamera.toggle()
+        focusPoint = nil
+        focusBoxVisible = false
+        aeafLocked = false
+        sessionQueue.async { [weak self] in
+            guard let self else { return }
+            self.session.beginConfiguration()
+            self.session.removeInput(currentInput)
+            if self.session.canAddInput(newInput) {
+                self.session.addInput(newInput)
+                self.videoInput = newInput
+                self.setupMacro(for: device)
+            } else {
+                self.session.addInput(currentInput)
+                DispatchQueue.main.async { self.isFrontCamera.toggle() }
+            }
+            // Keep the filtered preview mirrored for the front camera.
+            if let connection = self.videoOutput?.connection(with: .video),
+               connection.isVideoMirroringSupported {
+                connection.isVideoMirrored = self.isFrontCamera
+            }
+            self.session.commitConfiguration()
+            self.applyModeFormat()
+            DispatchQueue.main.async {
+                self.recomputeZoomPills()
+                self.updateActionModeSupport()
+            }
         }
-        // Keep the filtered preview mirrored for the front camera.
-        if let connection = videoOutput?.connection(with: .video),
-           connection.isVideoMirroringSupported {
-            connection.isVideoMirrored = isFrontCamera
-        }
-        session.commitConfiguration()
     }
 
     // MARK: Recording (timer only in Phase 1 — no file is written yet)
@@ -488,12 +1134,8 @@ final class CameraManager: NSObject, ObservableObject {
         flashMode = flashMode.next()
     }
 
-    func cycleAspectRatio() {
-        switch aspectRatio {
-        case "4:3": aspectRatio = "16:9"
-        case "16:9": aspectRatio = "1:1"
-        default: aspectRatio = "4:3"
-        }
+    func setAspectRatio(_ ratio: String) {
+        aspectRatio = ratio
     }
 
     func cycleTimer() {

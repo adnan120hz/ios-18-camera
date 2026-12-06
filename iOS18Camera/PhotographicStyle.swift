@@ -47,7 +47,7 @@ struct PhotoStyle: Identifiable, Hashable {
         swatch: [Color(white: 0.55), Color(white: 0.8), Color(white: 0.45)]
     )
 
-    /// All 16 styles in picker order: Standard, then the Undertones,
+    /// All 15 styles in picker order: Standard, then the Undertones,
     /// then the Moods — exactly the iPhone 16 picker order.
     static let all: [PhotoStyle] = [
         standard,
@@ -119,6 +119,41 @@ struct StyleFilterParams {
     static let identity = StyleFilterParams(
         saturation: 1, brightness: 0, contrast: 1, warmth: 0, tint: 0
     )
+
+    /// True when every parameter is at its neutral value (no visible
+    /// effect — Standard at default adjustments).
+    var isIdentity: Bool {
+        saturation == 1 && brightness == 0 && contrast == 1 && warmth == 0 && tint == 0
+    }
+
+    /// Apply the style's Core Image chain to an image:
+    /// temperature/tint (warmth) then saturation/brightness/contrast.
+    /// Skips a filter entirely when its parameters are at identity, so
+    /// Standard costs nothing. Shared by the live preview
+    /// (CameraPreviewView), the live style thumbnails, and the saved
+    /// photo — one filter implementation everywhere.
+    func applied(to image: CIImage) -> CIImage {
+        var out = image
+        if warmth != 0 || tint != 0 {
+            let filter = CIFilter(name: "CITemperatureAndTint")
+            filter?.setValue(out, forKey: kCIInputImageKey)
+            filter?.setValue(CIVector(x: 6500, y: 0), forKey: "inputNeutral")
+            filter?.setValue(
+                CIVector(x: 6500 + CGFloat(warmth), y: CGFloat(tint)),
+                forKey: "inputTargetNeutral"
+            )
+            if let result = filter?.outputImage { out = result }
+        }
+        if saturation != 1 || brightness != 0 || contrast != 1 {
+            let filter = CIFilter(name: "CIColorControls")
+            filter?.setValue(out, forKey: kCIInputImageKey)
+            filter?.setValue(Float(saturation), forKey: kCIInputSaturationKey)
+            filter?.setValue(Float(brightness), forKey: kCIInputBrightnessKey)
+            filter?.setValue(Float(contrast), forKey: kCIInputContrastKey)
+            if let result = filter?.outputImage { out = result }
+        }
+        return out
+    }
 
     /// tone: -1...1 from the pad's vertical drag (up = brighter).
     /// color: -1...1 from the pad's horizontal drag (right = warmer).

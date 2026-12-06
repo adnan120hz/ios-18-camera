@@ -310,11 +310,13 @@ final class CameraManager: NSObject, ObservableObject {
 
     // MARK: - Geometry (measured from the real Camera app, 390x844 pt)
 
-    /// True when the viewfinder is full-bleed (the image fills the
-    /// screen under the controls) rather than a letterboxed box.
-    /// Video family, Pano and Spatial are full-bleed; Photo is a box
-    /// except 16:9 (full-bleed like Video); Portrait is always a 4:3
-    /// box; Photo 1:1 is a square box.
+    /// True when the viewfinder is a 16:9 box (top bar 78 pt, preview
+    /// ends at 771 pt on a 390x844 screen) with the mode selector and
+    /// shutter floating over its lower part and the bottom ~73 pt pure
+    /// black — measured from the real Camera app. NOT full-bleed to
+    /// the screen bottom. Video family, Pano and Spatial are 16:9;
+    /// Photo is a box except 16:9 (16:9 like Video); Portrait is
+    /// always a 4:3 box; Photo 1:1 is a square box.
     var isFullBleedMode: Bool {
         switch mode {
         case .video, .sloMo, .cinematic, .timeLapse, .pano, .spatial:
@@ -327,7 +329,7 @@ final class CameraManager: NSObject, ObservableObject {
     }
 
     /// Height of the black top bar: 114 pt for the 4:3 box modes,
-    /// 78 pt for the full-bleed modes. When the controls open in a
+    /// 78 pt for the 16:9 modes. When the controls open in a
     /// box mode the preview shifts up ~18 pt (and a further ~35 pt
     /// while the customize pad is open, so the pad fits the bottom
     /// black area).
@@ -341,11 +343,12 @@ final class CameraManager: NSObject, ObservableObject {
         return max(top, 0)
     }
 
-    /// Height of the viewfinder: the full remaining height in
-    /// full-bleed modes, the aspect box in box modes (4:3 = width*4/3,
-    /// 1:1 = width).
+    /// Height of the viewfinder: a 16:9 box (width*16/9) in the 16:9
+    /// modes — the preview ends at 771 pt on a 390x844 screen and does
+    /// NOT run to the screen bottom; the aspect box in box modes
+    /// (4:3 = width*4/3, 1:1 = width).
     func previewHeight(for size: CGSize) -> CGFloat {
-        if isFullBleedMode { return size.height - topBarHeight(for: size) }
+        if isFullBleedMode { return size.width * 16 / 9 }
         if mode == .photo && aspectRatio == "1:1" { return size.width }
         return size.width * 4 / 3
     }

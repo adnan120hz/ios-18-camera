@@ -4,10 +4,11 @@ import SwiftUI
 /// (measured from the reference photos/videos):
 /// - Per-mode geometry: Photo 4:3 is a letterboxed box (top bar
 ///   114 pt, bottom black 210 pt); Video/Slo-Mo/Time-Lapse/Cinematic/
-///   Pano/Spatial and Photo 16:9 are full-bleed (top bar 78 pt, the
-///   image runs under the mode selector and shutter). The preview is
-///   top-anchored, never vertically centered, and shifts up ~18 pt
-///   when the controls open.
+///   Pano/Spatial and Photo 16:9 are a 16:9 box (top bar 78 pt,
+///   preview ends at 771 pt on a 390x844 screen, mode selector +
+///   shutter float over its lower part, bottom 73 pt pure black).
+///   The preview is top-anchored, never vertically centered, and
+///   shifts up ~18 pt when the controls open.
 /// - Zoom pills per iPhone series (from the device's real lenses),
 ///   above the mode carousel; the radial dial appears only on
 ///   long-press of a pill.
@@ -109,6 +110,14 @@ struct CameraView: View {
                     .frame(height: manager.topBarHeight(for: geo.size))
                 Spacer()
                 bottomControls
+                    // In the 16:9 modes the controls float over the
+                    // lower part of the preview box (which ends at
+                    // rect.maxY, 771 pt on a 390x844 screen), leaving
+                    // the bottom ~73 pt pure black — so lift the stack
+                    // off the screen bottom. Box modes keep the
+                    // screen-bottom anchoring (controls sit in the
+                    // black area below the box).
+                    .padding(.bottom, bottomLift(for: geo.size, previewRect: rect))
             }
 
             // Photographic Styles onboarding (Photo mode, once).
@@ -124,6 +133,17 @@ struct CameraView: View {
                 .ignoresSafeArea()
                 .allowsHitTesting(false)
         }
+    }
+
+    /// Extra bottom padding for bottomControls in the 16:9 modes:
+    /// lifts the stack so its bottom ends ~9 pt above the preview's
+    /// bottom edge — the shutter row then ends at ~756 pt on a
+    /// 390x844 screen (measured 756 pt), the mode row at ~651-668 pt,
+    /// and the bottom ~73 pt stays pure black. Box modes: 0 (the
+    /// stack stays anchored to the screen bottom).
+    private func bottomLift(for size: CGSize, previewRect rect: CGRect) -> CGFloat {
+        guard manager.isFullBleedMode else { return 0 }
+        return size.height - rect.maxY + 9
     }
 
     private func signed(_ value: Double) -> String {
@@ -248,7 +268,7 @@ struct CameraView: View {
 
     /// Per-mode top bar. The real Camera app hides the icons in Pano
     /// and Time-Lapse (the top bar is empty there) — but the SPACE
-    /// stays (the viewfinder is not full-bleed there either).
+    /// stays (the 16:9 box still starts at 78 pt there).
     private var topBar: some View {
         Group {
             if manager.mode == .pano || manager.mode == .timeLapse {

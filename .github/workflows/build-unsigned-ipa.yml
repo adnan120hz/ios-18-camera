@@ -1,0 +1,57 @@
+name: Build unsigned iOS IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - feat/ios18-camera-app
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build iOS app with Xcode 16.4
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Select Xcode 16.4
+        run: |
+          sudo xcode-select --switch /Applications/Xcode_16.4.app/Contents/Developer
+          xcodebuild -version
+          xcodebuild -showsdks | grep -E 'iOS 18|iphoneos'
+
+      - name: Build unsigned app
+        run: |
+          xcodebuild \
+            -project ios-18-camera.xcodeproj \
+            -scheme ios-18-camera \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY='' \
+            build
+
+      - name: Package unsigned IPA
+        run: |
+          APP_PATH="build/DerivedData/Build/Products/Release-iphoneos/ios-18-camera.app"
+          test -d "$APP_PATH"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP_PATH/Info.plist"
+          mkdir -p Payload
+          cp -R "$APP_PATH" Payload/
+          ditto -c -k --sequesterRsrc --keepParent Payload ios-18-camera-unsigned.ipa
+          unzip -l ios-18-camera-unsigned.ipa | grep 'Payload/ios-18-camera.app/Info.plist'
+
+      - name: Upload unsigned IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-18-camera-unsigned-ipa
+          path: ios-18-camera-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 14
